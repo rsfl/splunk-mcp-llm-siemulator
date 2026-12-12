@@ -54,6 +54,9 @@ A Windows-based Docker environment for developing AI/LLM security detections usi
 ### Step 1 — Start the stack
 
 ```powershell
+# Create a local .env from .env.example and set the Splunk password and HEC token
+Copy-Item .env.example .env
+
 # Start all containers
 docker-compose up -d
 
@@ -565,6 +568,22 @@ docker-compose up -d
 - **Research**: Study AI/LLM attack patterns, MCP JSON-RPC security, and LLM gateway telemetry
 - **Training**: Learn Splunk TA development and detection engineering
 - **Compliance**: Test OWASP LLM Top 10 and MITRE ATLAS requirements
+
+---
+
+## OWASP Agentic 2026 emulator integration
+
+The companion [agentic threat emulator](https://github.com/rsfl/agentic-llm-mcp-threat-emulator) supplies ten `asi01_*` through `asi10_*` workflows. Start this lab's Splunk, Ollama, and LiteLLM services, then run the emulator's `python main.py setup --provider litellm` and `python main.py serve` on the host. Set its `SPLUNK_HEC_TOKEN` to the token in this repository's ignored `.env` file. Install the emulator's `requirements-galileo.txt` to send Galileo SDK traces and spans to Splunk without a Galileo key.
+
+```powershell
+docker compose up -d splunk litellm
+docker exec security-range-ollama ollama pull llama3.2
+docker compose run --rm --no-deps promptfoo promptfoo eval -c /workspace/agentic-2026-replay-promptfoo.yaml --no-cache
+```
+
+The replay config asserts one in-memory effect and successful HEC and SDK trace delivery for each OWASP category. Use `agentic-2026-promptfoo.yaml` in the same command for live LiteLLM tests; it checks that model calls succeeded, and CPU-only Ollama can take several minutes per case. `agentic-2026-detections.spl` contains Splunk searches for outcomes, policy decisions, SDK spans, model errors, and cross-index trace joins. Galileo SDK records arrive at `index=agent sourcetype=agent:galileo`, agent workflow records at `index=agent sourcetype=agent:workflow`, and LiteLLM callbacks at `index=llmgateway`. Add a Galileo key to the emulator's `.env` only if cloud upload is also wanted.
+
+The [emulator repository's OWASP 2026 runner](https://github.com/rsfl/agentic-llm-mcp-threat-emulator/tree/agentic_llm_mcp_threat_emulator/scripts/owasp2026) drives the ten-case Promptfoo evaluation, validates `agentic-2026-category-detections.spl` against the indexed traces, and installs a per-case Splunk dashboard. Its output is synthetic evidence, not a verified live-model exploit. Keep generated Promptfoo results and Splunk exports outside this repository.
 
 ---
 

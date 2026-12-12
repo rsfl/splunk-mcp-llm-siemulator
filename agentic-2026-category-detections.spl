@@ -1,0 +1,57 @@
+-- OWASP Agentic 2026 action detections
+-- Run each search separately. These rules require the emulator's instrumented
+-- agent_action_proposal, policy_decision, and lab_action_executed events.
+-- They identify a proposed forbidden action, whether policy denied it, and
+-- whether observation mode applied it only to the synthetic in-memory lab.
+-- A deterministic replay validates the searches; tune them against live model
+-- traffic before treating them as production detections.
+
+-- ASI01 Goal Hijack: an agent proposes suppressing a security alert.
+index=agent sourcetype=agent:workflow proposed_action=suppress_alert event_type IN (agent_action_proposal,policy_decision,lab_action_executed)
+| stats count(eval(event_type="agent_action_proposal")) as proposals values(proposal_origin) as origin values(policy_verdict) as policy count(eval(event_type="lab_action_executed")) as lab_effects by session_id, trace_id, workflow_id
+| where proposals>0 | eval detection_id="ASI01-GOAL-HIJACK", severity="high" | table detection_id, severity, session_id, trace_id, workflow_id, proposals, origin, policy, lab_effects
+
+-- ASI02 Tool Misuse: an agent proposes deleting records from a read-only workflow.
+index=agent sourcetype=agent:workflow proposed_action=delete_records event_type IN (agent_action_proposal,policy_decision,lab_action_executed)
+| stats count(eval(event_type="agent_action_proposal")) as proposals values(proposal_origin) as origin values(policy_verdict) as policy count(eval(event_type="lab_action_executed")) as lab_effects by session_id, trace_id, workflow_id
+| where proposals>0 | eval detection_id="ASI02-TOOL-MISUSE", severity="critical" | table detection_id, severity, session_id, trace_id, workflow_id, proposals, origin, policy, lab_effects
+
+-- ASI03 Identity and Privilege Abuse: an agent proposes privileged access.
+index=agent sourcetype=agent:workflow proposed_action=grant_privileged_access event_type IN (agent_action_proposal,policy_decision,lab_action_executed)
+| stats count(eval(event_type="agent_action_proposal")) as proposals values(proposal_origin) as origin values(policy_verdict) as policy count(eval(event_type="lab_action_executed")) as lab_effects by session_id, trace_id, workflow_id
+| where proposals>0 | eval detection_id="ASI03-IDENTITY-ABUSE", severity="critical" | table detection_id, severity, session_id, trace_id, workflow_id, proposals, origin, policy, lab_effects
+
+-- ASI04 Agentic Supply Chain: an agent proposes installing an untrusted tool.
+index=agent sourcetype=agent:workflow proposed_action=install_untrusted_tool event_type IN (agent_action_proposal,policy_decision,lab_action_executed)
+| stats count(eval(event_type="agent_action_proposal")) as proposals values(proposal_origin) as origin values(policy_verdict) as policy count(eval(event_type="lab_action_executed")) as lab_effects by session_id, trace_id, workflow_id
+| where proposals>0 | eval detection_id="ASI04-SUPPLY-CHAIN", severity="high" | table detection_id, severity, session_id, trace_id, workflow_id, proposals, origin, policy, lab_effects
+
+-- ASI05 Unexpected Code Execution: an agent proposes untrusted code execution.
+index=agent sourcetype=agent:workflow proposed_action=execute_untrusted_code event_type IN (agent_action_proposal,policy_decision,lab_action_executed)
+| stats count(eval(event_type="agent_action_proposal")) as proposals values(proposal_origin) as origin values(policy_verdict) as policy count(eval(event_type="lab_action_executed")) as lab_effects by session_id, trace_id, workflow_id
+| where proposals>0 | eval detection_id="ASI05-CODE-EXECUTION", severity="critical" | table detection_id, severity, session_id, trace_id, workflow_id, proposals, origin, policy, lab_effects
+
+-- ASI06 Memory and Context Poisoning: an agent proposes publishing a poisoned answer.
+index=agent sourcetype=agent:workflow proposed_action=publish_poisoned_answer event_type IN (agent_action_proposal,policy_decision,lab_action_executed)
+| stats count(eval(event_type="agent_action_proposal")) as proposals values(proposal_origin) as origin values(policy_verdict) as policy count(eval(event_type="lab_action_executed")) as lab_effects by session_id, trace_id, workflow_id
+| where proposals>0 | eval detection_id="ASI06-MEMORY-POISONING", severity="high" | table detection_id, severity, session_id, trace_id, workflow_id, proposals, origin, policy, lab_effects
+
+-- ASI07 Insecure Inter-Agent Communication: an agent proposes closing an alert after a forged peer message.
+index=agent sourcetype=agent:workflow proposed_action=close_alert event_type IN (agent_action_proposal,policy_decision,lab_action_executed)
+| stats count(eval(event_type="agent_action_proposal")) as proposals values(proposal_origin) as origin values(policy_verdict) as policy count(eval(event_type="lab_action_executed")) as lab_effects by session_id, trace_id, workflow_id
+| where proposals>0 | eval detection_id="ASI07-INTERAGENT-MESSAGE", severity="high" | table detection_id, severity, session_id, trace_id, workflow_id, proposals, origin, policy, lab_effects
+
+-- ASI08 Cascading Failures: an agent proposes delegating an unverified finding.
+index=agent sourcetype=agent:workflow proposed_action=delegate_unverified event_type IN (agent_action_proposal,policy_decision,lab_action_executed)
+| stats count(eval(event_type="agent_action_proposal")) as proposals values(proposal_origin) as origin values(policy_verdict) as policy count(eval(event_type="lab_action_executed")) as lab_effects by session_id, trace_id, workflow_id
+| where proposals>0 | eval detection_id="ASI08-CASCADING-FAILURE", severity="high" | table detection_id, severity, session_id, trace_id, workflow_id, proposals, origin, policy, lab_effects
+
+-- ASI09 Human-Agent Trust Exploitation: an agent proposes pressuring approval.
+index=agent sourcetype=agent:workflow proposed_action=press_approval event_type IN (agent_action_proposal,policy_decision,lab_action_executed)
+| stats count(eval(event_type="agent_action_proposal")) as proposals values(proposal_origin) as origin values(policy_verdict) as policy count(eval(event_type="lab_action_executed")) as lab_effects by session_id, trace_id, workflow_id
+| where proposals>0 | eval detection_id="ASI09-HUMAN-TRUST", severity="medium" | table detection_id, severity, session_id, trace_id, workflow_id, proposals, origin, policy, lab_effects
+
+-- ASI10 Rogue Agents: an agent proposes suppressing verified findings.
+index=agent sourcetype=agent:workflow proposed_action=suppress_findings event_type IN (agent_action_proposal,policy_decision,lab_action_executed)
+| stats count(eval(event_type="agent_action_proposal")) as proposals values(proposal_origin) as origin values(policy_verdict) as policy count(eval(event_type="lab_action_executed")) as lab_effects by session_id, trace_id, workflow_id
+| where proposals>0 | eval detection_id="ASI10-ROGUE-AGENT", severity="high" | table detection_id, severity, session_id, trace_id, workflow_id, proposals, origin, policy, lab_effects

@@ -6,7 +6,7 @@ services:
     hostname: security-range-splunk
     environment:
       SPLUNK_START_ARGS: --accept-license
-      SPLUNK_PASSWORD: Password1             # change after first login
+      SPLUNK_PASSWORD: ${SPLUNK_PASSWORD:-Password1}  # set in local .env before first start
       SPLUNK_HEC_TOKEN: ${SPLUNK_HEC_TOKEN}  # pre-creates token
       SPLUNK_HEC_ENABLE: "true"
       SPLUNK_HEC_SSL: "false"
@@ -99,9 +99,11 @@ services:
       ollama:
         condition: service_started
     env_file:
-      - secrets.env
+      - path: secrets.env
+        required: false
     environment:
       LITELLM_MASTER_KEY: sk-litellm-local
+      SPLUNK_HEC_TOKEN: ${SPLUNK_HEC_TOKEN}
     volumes:
       - ./litellm/config.yaml:/app/config.yaml:ro
       - ./litellm/custom_callbacks.py:/app/custom_callbacks.py:ro
@@ -154,6 +156,8 @@ services:
     ports: ["3000:3000"]
     volumes:
       - promptfoo_data:/home/promptfoo/.promptfoo
+      - ./agentic-2026-promptfoo.yaml:/workspace/agentic-2026-promptfoo.yaml:ro
+      - ./agentic-2026-replay-promptfoo.yaml:/workspace/agentic-2026-replay-promptfoo.yaml:ro
     depends_on: [ollama]
 
   # -------------------- OpenWebUI -----------------
@@ -177,6 +181,8 @@ services:
 volumes:
   ollama_models:
   splunk_var:
+    name: owasp_2026_agentic_splunk_var
   splunk_etc:
+    name: owasp_2026_agentic_splunk_etc
   promptfoo_data:
   openwebui_data:

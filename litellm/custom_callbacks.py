@@ -7,10 +7,11 @@
 from litellm.integrations.custom_logger import CustomLogger
 import litellm
 import json
+import os
 import urllib.request
 
-HEC_URL   = "http://security-range-splunk:8088/services/collector/event"
-HEC_TOKEN = "f4e45204-7cfa-48b5-bfbe-95cf03dbcad7"
+HEC_URL   = os.environ.get("SPLUNK_HEC_URL", "http://security-range-splunk:8088/services/collector/event")
+HEC_TOKEN = os.environ.get("SPLUNK_HEC_TOKEN", "")
 
 
 def _safe(obj):
@@ -47,7 +48,7 @@ class SplunkHECHandler(CustomLogger):
         try:
             slo = kwargs.get("standard_logging_object", {}) or {}
             litellm_params = kwargs.get("litellm_params", {}) or {}
-            metadata = litellm_params.get("metadata", {}) or {}
+            metadata = litellm_params.get("metadata", {}) or kwargs.get("metadata", {}) or {}
             usage = getattr(response_obj, "usage", None) if response_obj else None
             messages = kwargs.get("messages", [])
 
@@ -74,7 +75,7 @@ class SplunkHECHandler(CustomLogger):
                     pass
 
             event = {
-                "timestamp": start_time.isoformat() + "Z",
+                "timestamp": start_time.isoformat(),
                 "gateway": "litellm",
                 "status": status,
                 "model": kwargs.get("model", ""),
@@ -98,6 +99,9 @@ class SplunkHECHandler(CustomLogger):
                 "request_id": slo.get("id", ""),
                 "call_id": kwargs.get("litellm_call_id", ""),
                 "trace_id": metadata.get("trace_id", ""),
+                "session_id": metadata.get("session_id", ""),
+                "workflow_id": metadata.get("workflow_id", ""),
+                "owasp_asi_id": metadata.get("owasp_asi_id", ""),
                 "user": kwargs.get("user", "") or slo.get("end_user", ""),
                 "api_key_alias": metadata.get("user_api_key_alias") or "",
                 "team_alias": metadata.get("user_api_key_team_alias") or "",
@@ -115,6 +119,8 @@ class SplunkHECHandler(CustomLogger):
                 "source": "litellm:proxy",
             }).encode("utf-8")
 
+            if not HEC_TOKEN:
+                raise RuntimeError("SPLUNK_HEC_TOKEN is required")
             req = urllib.request.Request(
                 HEC_URL,
                 data=payload,
@@ -124,7 +130,10 @@ class SplunkHECHandler(CustomLogger):
                 },
                 method="POST",
             )
-            urllib.request.urlopen(req, timeout=5)
+            with urllib.request.urlopen(req, timeout=5) as response:
+                hec_result = json.loads(response.read().decode("utf-8"))
+                if hec_result.get("code") != 0:
+                    raise RuntimeError("Splunk HEC rejected event: " + str(hec_result))
             print(
                 "[SplunkHEC] OK model="
                 + str(event["model"])
