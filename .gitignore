@@ -1,0 +1,7 @@
+secrets.env
+.env
+.promptfoo/
+promptfoo_runs/
+reports/
+litellm/__pycache__/
+logs/

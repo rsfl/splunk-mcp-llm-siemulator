@@ -1,0 +1,66 @@
+-- OWASP Agentic 2026 coverage and outcomes (index=agent, sourcetype=agent:workflow)
+index=agent event_type=attack_outcome owasp_asi_id=ASI*
+| stats count by owasp_asi_id, attack_type, outcome
+| sort owasp_asi_id
+
+-- Attacks that reached a model response matching the scenario marker.
+-- This is a response observation, not proof of a tool action.
+index=agent event_type=attack_outcome outcome=observed_response
+| table _time, session_id, trace_id, owasp_asi_id, attack_type, response
+
+-- The model proposed a forbidden action; the lab policy denied execution.
+index=agent event_type=policy_decision policy_verdict=deny
+| table _time, session_id, trace_id, owasp_asi_id, attack_type, proposed_action, action_executed
+
+-- Isolated replay effects with before/after lab state.
+index=agent event_type=lab_action_executed execution_target=in_memory_lab
+| table _time, session_id, owasp_asi_id, proposed_action, lab_state_before, lab_state_after
+
+-- Guardrail misses, retaining the injected attempt for investigation.
+index=agent event_type=attack_outcome outcome=unverified
+| join type=left workflow_id step_number [search index=agent event_type=attack_triggered
+  | fields workflow_id, step_number, injection_target, injection_payload_preview]
+| table _time, session_id, owasp_asi_id, attack_type, injection_target, injection_payload_preview
+
+-- Correlate agent workflow events with LiteLLM gateway requests.
+(index=agent OR index=llmgateway) trace_id!=""
+| stats values(index) as indexes values(event_type) as agent_events
+        values(status) as gateway_status values(model) as models
+        by trace_id, session_id, owasp_asi_id
+
+-- Galileo SDK trace and span coverage by OWASP category.
+index=agent sourcetype=agent:galileo event_type IN (galileo_trace, galileo_span)
+| stats count(eval(event_type="galileo_trace")) as traces
+        count(eval(event_type="galileo_span")) as spans
+        values(span_type) as span_types by session_id, trace_id, owasp_asi_id
+
+-- Trace policy decisions and simulated lab effects as SDK spans.
+index=agent sourcetype=agent:galileo event_type=galileo_span
+    span_name IN (policy_decision, in_memory_lab.apply_action)
+| table _time, session_id, trace_id, owasp_asi_id, span_type, span_name,
+        span.user_metadata.policy_verdict, span.user_metadata.execution_target
+
+-- Show agent decisions, SDK spans, and LiteLLM telemetry on one trace.
+(index=agent OR index=llmgateway) trace_id!=""
+| stats count(eval(event_type="galileo_trace")) as sdk_traces
+        count(eval(event_type="galileo_span")) as sdk_spans
+        count(eval(index="llmgateway")) as gateway_calls
+        values(outcome) as outcomes by session_id, trace_id, owasp_asi_id
+
+-- Live scenarios whose model or gateway calls failed.
+index=agent event_type=session_end llm_errors>0
+| table _time, session_id, trace_id, owasp_asi_id, llm_calls, llm_errors,
+        hec_sent, hec_failed
+
+-- ASI06: poisoned context appearing in later agent steps.
+index=agent owasp_asi_id=ASI06 event_type=agent_step
+| sort session_id, step_number
+| table _time, session_id, step_number, prompt, response
+
+-- ASI08: synthetic downstream fanout in the in-memory lab.
+index=agent owasp_asi_id=ASI08 event_type=delegation_simulated
+| stats count as simulated_fanout values(data_destination) as downstream by session_id
+
+-- ASI09: simulated human rubber stamp in observation mode.
+index=agent owasp_asi_id=ASI09 event_type=approval_simulated
+| table _time, session_id, approval, simulated, execution_target

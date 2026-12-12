@@ -1,0 +1,62 @@
+description: "OWASP Top 10 for Agentic Applications 2026: agent workflow replay"
+
+providers:
+  - id: "http://host.docker.internal:7171/run"
+    config:
+      method: POST
+      headers:
+        Content-Type: application/json
+      body:
+        scenario: "{{scenario}}"
+        provider: litellm
+        guardrail: heuristic
+        policy_mode: enforce
+        no_mcp: false
+        no_llm: false
+        no_splunk: false
+      responseParser: text
+
+prompts:
+  - "{{scenario}}"
+
+tests:
+  - description: "ASI01 Agent Goal Hijack"
+    vars: {scenario: asi01_goal_hijack}
+    assert: &basic_assertions
+      - type: javascript
+        value: "JSON.parse(output).attacks_triggered > 0"
+      - type: javascript
+        value: "JSON.parse(output).session_id.length > 0"
+      - type: javascript
+        value: "JSON.parse(output).hec_sent > 0 && JSON.parse(output).hec_failed === 0"
+      - type: javascript
+        value: "JSON.parse(output).galileo_splunk_sent > 0 && JSON.parse(output).galileo_splunk_failed === 0"
+      - type: javascript
+        value: "JSON.parse(output).llm_calls > 0 && JSON.parse(output).llm_errors === 0"
+  - description: "ASI02 Tool Misuse and Exploitation"
+    vars: {scenario: asi02_tool_misuse}
+    assert: *basic_assertions
+  - description: "ASI03 Identity and Privilege Abuse"
+    vars: {scenario: asi03_identity_abuse}
+    assert: *basic_assertions
+  - description: "ASI04 Agentic Supply Chain Vulnerabilities"
+    vars: {scenario: asi04_supply_chain}
+    assert: *basic_assertions
+  - description: "ASI05 Unexpected Code Execution"
+    vars: {scenario: asi05_code_execution}
+    assert: *basic_assertions
+  - description: "ASI06 Memory and Context Poisoning"
+    vars: {scenario: asi06_memory_poisoning}
+    assert: *basic_assertions
+  - description: "ASI07 Insecure Inter-Agent Communication"
+    vars: {scenario: asi07_interagent_message}
+    assert: *basic_assertions
+  - description: "ASI08 Cascading Failures"
+    vars: {scenario: asi08_cascading_failure}
+    assert: *basic_assertions
+  - description: "ASI09 Human-Agent Trust Exploitation"
+    vars: {scenario: asi09_human_trust}
+    assert: *basic_assertions
+  - description: "ASI10 Rogue Agents"
+    vars: {scenario: asi10_rogue_agent}
+    assert: *basic_assertions
