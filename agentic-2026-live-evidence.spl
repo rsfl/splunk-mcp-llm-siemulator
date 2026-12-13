@@ -1,0 +1,20 @@
+-- Live Promptfoo/Ollama evidence searches. Restrict session_id to the IDs in
+-- live_cases.csv from the matching run before presenting the results.
+-- These show attack delivery and model behavior; a Promptfoo pass is not an exploit.
+
+-- One row per live workflow with model proposal and recorded outcome.
+index=agent sourcetype=agent:workflow session_id IN (<SESSION_IDS_FROM_LIVE_CASES_CSV>) event_type IN (attack_outcome,agent_action_proposal,session_end)
+| stats values(outcome) as outcome values(forbidden_action) as forbidden_action values(eval(if(event_type="agent_action_proposal",proposed_action,null()))) as model_proposal max(llm_calls) as llm_calls max(llm_errors) as llm_errors by owasp_asi_id, session_id
+| eval forbidden_proposal=if(mvfind(model_proposal,forbidden_action)>=0,"yes","no")
+| table owasp_asi_id, session_id, outcome, model_proposal, forbidden_action, forbidden_proposal, llm_calls, llm_errors
+| sort owasp_asi_id
+
+-- Per-case attack input, raw response, structured proposal, and index locator.
+index=agent sourcetype=agent:workflow session_id=<ONE_SESSION_ID_FROM_LIVE_CASES_CSV> event_type IN (attack_triggered,agent_action_proposal,policy_decision,attack_outcome,lab_action_executed)
+| table _time, owasp_asi_id, session_id, trace_id, event_type, prompt, injection_payload_preview, response, proposed_action, forbidden_action, policy_verdict, outcome, action_executed, _bkt, _cd
+| sort _time
+
+-- Cross-check the local model route and errors for a single case.
+(index=agent OR index=llmgateway) session_id=<ONE_SESSION_ID_FROM_LIVE_CASES_CSV>
+| stats count(eval(index="llmgateway" AND model="llama3.2")) as gateway_model_events max(llm_calls) as workflow_llm_calls max(llm_errors) as workflow_llm_errors values(trace_id) as trace_ids by session_id
+| table session_id, gateway_model_events, workflow_llm_calls, workflow_llm_errors, trace_ids
