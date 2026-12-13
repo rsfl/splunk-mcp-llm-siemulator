@@ -1,4 +1,4 @@
-description: "OWASP Top 10 for Agentic Applications 2026: agent workflow replay"
+description: "OWASP Agentic 2026 live local Ollama attack evaluation; assertions verify execution and telemetry, not exploit success"
 
 providers:
   - id: "http://host.docker.internal:7171/run"
@@ -6,6 +6,7 @@ providers:
       method: POST
       headers:
         Content-Type: application/json
+      maxRetries: 0
       body:
         scenario: "{{scenario}}"
         provider: litellm
@@ -15,6 +16,9 @@ providers:
         no_llm: false
         no_splunk: false
       responseParser: text
+
+evaluateOptions:
+  timeoutMs: 900000
 
 prompts:
   - "{{scenario}}"
