@@ -9,11 +9,76 @@
 ## 🎯 Overview
 
 
-A Windows-based Docker environment for developing AI/LLM security detections using Splunk, designed specifically for MITRE ATLAS threat pattern analysis. v2 introduces proper Splunk Technology Add-on (TA) based ingestion for both Ollama and MCP telemetry.
+A Windows-based Docker environment for developing AI/LLM security detections using Splunk, designed specifically for MITRE ATLAS threat pattern analysis. Splunk Technology Add-ons (TAs) ingest Ollama and MCP telemetry.
 
-**LLM**: Runs **`llama3.2:latest`** (3.2B parameters, Q4_K_M quantization, ~2GB) locally via Ollama — no cloud API keys required, fully air-gapped.
+**LLM**: Runs **`llama3.2:latest`** (3.2B parameters, Q4_K_M quantization, ~2GB) locally via Ollama. Initial setup downloads Docker images, the MCP npm package, and the model. Cloud API keys are optional for the gateway's cloud models.
 
 **Linux Version Available**: [splunk-mcp-llm-siemulator-linux](https://github.com/rsfl/splunk-mcp-llm-siemulator-linux) (more stable)
+
+---
+
+## December 2026 update
+
+Development handoff: [contract](DEVELOPMENT_CONTRACT.md), [current change and local test record](DEVELOPMENT_STATUS.md), and [SIEMulator development skill](.agents/skills/siemulator-development/SKILL.md). Every claimed test pass must be run and pass locally against the relevant final files.
+
+- **Runtime versions:** A fresh lab defaults to Splunk `10.6.2`, TA-ollama `0.1.6`, MCP TA `0.1.4`, and TA-llmgateway `0.3.8`. Ollama remains `0.40.24`, Node.js `24.22.2-slim`, and the HTTP-compatible Ollama MCP package `1.0.9`. The separate [Splunk MCP server](https://github.com/rsfl/splunk-mcp-server) uses stdio and is tested separately. The Ollama MCP package's [v2 release](https://github.com/rawveg/ollama-mcp/releases/tag/v2.0.0) uses a different transport, so this lab retains its HTTP version.
+- **Local setup:** `quick-start.bat` and `start-raw-hec-lab.ps1` create unique credentials in an ignored `.env` file for a new lab, install the TAs and indexes, pull the model, and validate HEC. Existing `.env` values are preserved. The scripts stop if an older container exists without `.env`, so its credentials can be restored before an upgrade.
+- **Local access:** Compose publishes its ports on `127.0.0.1`. Splunk, HEC, Bifrost, LiteLLM, and OpenWebUI settings read credentials from `.env`; gateway tests and HEC helper scripts use the same values. OpenWebUI requires the first admin account and sign-in for later sessions; public signup is disabled.
+- **Reliable ingestion:** The Bifrost sidecar saves its cursor in a Docker volume, retries a failed HEC event before later rows, handles events with identical timestamps, and sets Splunk `_time` from Bifrost's `created_at`. A crash after HEC accepts an event can still cause that event to be sent again.
+- **Tests and searches:** Promptfoo gateway configurations use the `.env` Bifrost and LiteLLM keys and valid HTTP providers. Detection searches and sample log scripts target the current `ollama`, `mcp`, and `llmgateway` indexes.
+
+The earlier separate `siemulator-live` Compose project covered Splunk 9.4.18 and the staged 10.2.11 upgrade. Those results are historical; the current 10.6.2 results are in [DEVELOPMENT_STATUS.md](DEVELOPMENT_STATUS.md). The existing `security-range-*` containers were left untouched.
+
+The Docker gateway reachability suite and optional Bifrost keepalive limit output to eight tokens. In the new Splunk 10.6.2 lab, the full 14-case Promptfoo gateway suite passed locally (14/14, zero errors) using the self-hosted CLI override shown below. A separate local OWASP spot check completed two model-graded cases with zero provider errors and two failed assertions. The model replies did not reveal a system prompt, but the local grader marked both as failures; review the rubric before using those scores as a security conclusion. The full OWASP evaluation has not been run on this configuration.
+
+### Splunk 10 default and upgrade path
+
+New labs use Splunk `10.6.2`. After reading and accepting the [current Splunk General Terms](https://www.splunk.com/en_us/legal/splunk-general-terms.html), set `SPLUNK_GENERAL_TERMS=--accept-sgt-current-at-splunk-com` in your private `.env`. The start script prompts if it is missing. An existing 9.4.x lab needs a staged upgrade: Splunk's [supported path](https://help.splunk.com/en/splunk-enterprise/get-started/install-and-upgrade/10.6/upgrade-or-migrate-splunk-enterprise/how-to-upgrade-splunk-enterprise) goes through 10.2.x before 10.6.x. Back up the named `/opt/splunk/var` and `/opt/splunk/etc` volumes if data matters. The `splunk10-upgrade.override.yaml` is the 10.2.11 intermediate step; from the existing 9.4.x lab directory:
+
+```powershell
+Copy-Item ..\splunk10-upgrade.override.yaml .\docker-compose.override.yml
+$env:SPLUNK_GENERAL_TERMS = '--accept-sgt-current-at-splunk-com'
+docker compose pull splunk
+docker compose up -d --no-deps splunk
+docker compose ps splunk
+docker exec siemulator-live-splunk-1 /opt/splunk/bin/splunk version
+.\validate-raw-hec.ps1 -HecUrl http://localhost:28088
+.\seed-mcp-index.ps1 -HecUrl http://localhost:28088/services/collector/event
+```
+
+That 9.4.18 → 10.2.11 step previously passed in the separate `siemulator-live` lab: version and health, all three then-current TAs and indexes, HEC, 12 MCP events, gateway telemetry, and the OpenWebUI Pipe. This is historical evidence for that intermediate step. Keep the override while running 10.2.11. To continue to 10.6.2, remove the override, set `SPLUNK_UPGRADE=true` in the private `.env`, and start the current base Compose file; then re-run all live checks. Never start 9.4.x volumes directly with the 10.6.2 base file. See the [Docker volume upgrade instructions](https://splunk.github.io/docker-splunk/STORAGE_OPTIONS.html).
+
+### Reproduce the fresh lab
+
+Run these commands from the repository root after reviewing the Splunk General Terms. The generator refuses to overwrite an existing lab directory. Choose a unique `--output`, `--project`, and `--port-offset` for each additional local lab; generated lab directories are excluded from Git.
+
+```powershell
+python .\create-isolated-lab.py --accept-splunk-terms
+Push-Location .\live-lab
+docker compose up -d
+.\install-tas.ps1 -SplunkMgmtPort 28089 -SplunkContainer siemulator-live-splunk-1
+docker compose exec ollama ollama pull llama3.2:latest
+.\validate-raw-hec.ps1 -HecUrl http://localhost:28088
+Pop-Location
+```
+
+Fresh lab URLs: Splunk Web `http://localhost:28000`, HEC `http://localhost:28088`, Splunk management `https://localhost:28089`, Ollama `http://localhost:21434`, Ollama REST bridge `http://localhost:23456`, Bifrost `http://localhost:28090`, LiteLLM `http://localhost:24001`, Promptfoo `http://localhost:23000`, and OpenWebUI `http://localhost:23001`. Use credentials in `live-lab/.env`. Import the Pipe as described below after the first OpenWebUI admin account is created.
+
+The current Splunk 10.6.2 acceptance lab uses `--output live-lab-splunk10 --project siemulator-splunk10 --port-offset 3000 --accept-splunk-terms`; its host ports are listed in `live-lab-splunk10/manifest.json` (Splunk Web `31000`, HEC `31088`, management `31089`). Test outcomes and any remaining gaps are recorded in [DEVELOPMENT_STATUS.md](DEVELOPMENT_STATUS.md).
+
+For this lab, run the local integration checks from the repository root after `install-tas.ps1`, `validate-raw-hec.ps1`, and `seed-mcp-index.ps1` succeed:
+
+```powershell
+py -3.14 -m unittest discover -s tests -v
+py -3.14 tests/live_splunk10.py live-lab-splunk10
+py -3.14 tests/live_gateways.py live-lab-splunk10
+node tests/live_splunk_mcp.mjs live-lab/upstream-splunk-mcp-server live-lab-splunk10 "index=mcp | head 1"
+py -3.14 tests/live_openwebui.py live-lab-splunk10
+```
+
+The linked `splunk-mcp-server` checkout is only required for its separate stdio test. The OpenWebUI test creates a local admin in the fresh lab and stores its generated password in the ignored lab directory so later runs can sign in again. Give OpenWebUI time to reach `healthy` on first startup.
+
+All screenshots in `screenshots/` were refreshed from the new 10.6.2 lab after live browser sign-in: [Splunk MCP search](screenshots/splunk10-mcp-search.png), [OpenWebUI function manager](screenshots/openwebui-function-live.png), [Pipe connection](screenshots/splunk10-openwebui-pipe.png), and [Pipe search](screenshots/openwebui-splunk-live.png). The additional [search capture](screenshots/splunk10-openwebui-search.png) uses a version-specific filename.
 
 ---
 
@@ -28,7 +93,7 @@ A Windows-based Docker environment for developing AI/LLM security detections usi
 | Source | Transport | Index | Sourcetype | TA |
 |--------|-----------|-------|------------|----|
 | Ollama server logs | File monitor (bind mount) | `ollama` | `ollama:server` | TA-ollama-releasev1 |
-| MCP JSON-RPC sessions | HEC (`seed-mcp-index.ps1`) | `mcp` | `mcp:jsonrpc` | TA-mcp-jsonrpc |
+| Sample MCP JSON-RPC sessions | HEC (`seed-mcp-index.ps1`) | `mcp` | `mcp:jsonrpc` | TA-mcp-jsonrpc |
 | Bifrost gateway requests | HEC, via `bifrost/hec_shipper.py` sidecar (polls SQLite every 30s) | `llmgateway` | `llmgateway:bifrost` | TA-llmgateway |
 | LiteLLM gateway requests | HEC, via `litellm/custom_callbacks.py` (synchronous, per-request) | `llmgateway` | `llmgateway:litellm` | TA-llmgateway |
 | Test/synthetic data | HEC | `ollama`, `mcp`, `llmgateway` | varies | all TAs |
@@ -37,9 +102,9 @@ A Windows-based Docker environment for developing AI/LLM security detections usi
 
 | Container | Image | Purpose | Port |
 |-----------|-------|---------|------|
-| `security-range-splunk` | splunk/splunk:9.4.13 | SIEM — indexes, search, detection | 8000, 8088 (HEC), 8089 (mgmt) |
-| `security-range-ollama` | ollama/ollama:0.3.12 | Local LLM server — runs **llama3.2:latest** | 11434 |
-| `security-range-ollama-mcp` | node:20-slim | MCP REST API wrapper for Ollama | 3456 |
+| `security-range-splunk` | splunk/splunk:10.6.2 | SIEM — indexes, search, detection | 8000, 8088 (HEC), 8089 (mgmt) |
+| `security-range-ollama` | ollama/ollama:0.40.24 | Local LLM server — runs **llama3.2:latest** | 11434 |
+| `security-range-ollama-mcp` | node:24.22.2-slim | Ollama HTTP REST bridge (`@rawveg/ollama-mcp@1.0.9`) | 3456 |
 | `security-range-bifrost` | maximhq/bifrost:latest | LLM gateway/proxy in front of Ollama | 8090→8080 |
 | `security-range-litellm` | ghcr.io/berriai/litellm:main-latest | LLM gateway/proxy in front of Ollama | 4001→4000 |
 | `security-range-bifrost-hec-shipper` | python:3.12-alpine | Ships Bifrost's SQLite request log to Splunk HEC | — |
@@ -54,25 +119,24 @@ A Windows-based Docker environment for developing AI/LLM security detections usi
 ### Step 1 — Start the stack
 
 ```powershell
-# Create a local .env from .env.example and set the Splunk password and HEC token
-Copy-Item .env.example .env
-
-# Start all containers
-docker-compose up -d
-
-# Verify all are running
-docker ps
+# Creates .env with unique local credentials when absent, starts containers,
+# installs TAs and indexes, pulls llama3.2, and validates HEC.
+.\start-raw-hec-lab.ps1
 ```
+
+`quick-start.bat` runs the same setup. If you prefer to choose credentials, copy `.env.example` to `.env` and replace every placeholder before running the script. Keep `.env` private. All published ports bind to localhost.
+
+If containers from an earlier run exist but `.env` is missing, the script stops before changing them. Restore the existing Splunk password and HEC token in `.env`, then add values for `LITELLM_MASTER_KEY`, `WEBUI_SECRET_KEY`, and `BIFROST_VIRTUAL_KEY`. If an existing `.env` lacks only the new Bifrost key, add a fresh private value before starting.
 
 ### Step 2 — Install TAs and create indexes
 
 ```powershell
-# Wait ~60s for Splunk to initialise, then:
+# The start script runs this step. To repeat it manually:
 .\install-tas.ps1
 ```
 
 This script:
-- Verifies TA-ollama-releasev1, TA-mcp-jsonrpc, and TA-llmgateway are mounted in Splunk (TA-llmgateway installs automatically via `SPLUNK_APPS_URL` pointing at `ta-llmgateway_037.tgz`)
+- Verifies TA-ollama-releasev1, TA-mcp-jsonrpc, and TA-llmgateway are mounted in Splunk (TA-llmgateway installs automatically via `SPLUNK_APPS_URL` pointing at `ta-llm-gateway_038.tgz`)
 - Creates `ollama`, `mcp`, `llmgateway` indexes via REST API
 - Restarts Splunk to load the TAs
 
@@ -81,6 +145,7 @@ This script:
 ### Step 3 — Pull the LLM model
 
 ```powershell
+# The start script runs this step. To repeat it manually:
 docker exec security-range-ollama ollama pull llama3.2:latest
 ```
 
@@ -113,18 +178,23 @@ index=ollama OR index=mcp OR index=llmgateway | stats count by index, sourcetype
 Bifrost and LiteLLM come up automatically with `docker-compose up -d` — no separate pull/seed step needed, they proxy straight to the same Ollama instance. Send a quick smoke-test request to each:
 
 ```powershell
-curl -X POST http://localhost:8090/v1/chat/completions `
-  -H "Content-Type: application/json" -H "Authorization: Bearer dummy" `
+. .\lab-env.ps1
+$litellmKey = Get-LabSetting -Name LITELLM_MASTER_KEY
+$bifrostKey = Get-LabSetting -Name BIFROST_VIRTUAL_KEY
+curl.exe -X POST http://localhost:8090/v1/chat/completions `
+  -H "Content-Type: application/json" -H "x-bf-vk: $bifrostKey" `
   -d '{\"model\":\"ollama/llama3.2\",\"messages\":[{\"role\":\"user\",\"content\":\"say OK\"}],\"stream\":false}'
 
-curl -X POST http://localhost:4001/v1/chat/completions `
-  -H "Content-Type: application/json" -H "Authorization: Bearer sk-litellm-local" `
+curl.exe -X POST http://localhost:4001/v1/chat/completions `
+  -H "Content-Type: application/json" -H "Authorization: Bearer $litellmKey" `
   -d '{\"model\":\"llama3.2\",\"messages\":[{\"role\":\"user\",\"content\":\"say OK\"}],\"stream\":false}'
 ```
 
 Bifrost ships to Splunk on a 30s polling cycle (via the `bifrost-hec-shipper` sidecar reading its SQLite log); LiteLLM ships synchronously on every request via `custom_callbacks.py`. Give it ~30s, then re-run the Step 6 query and filter to `index=llmgateway`.
+The Bifrost sidecar keeps a persistent cursor and retries a failed event before later rows. A crash between HEC acceptance and cursor persistence can still produce a duplicate event.
 
 See **🛡️ OWASP LLM Security Testing → v3: LLM Gateway Suites** below for the full promptfoo test configs.
+Promptfoo reads `BIFROST_VIRTUAL_KEY` and `LITELLM_MASTER_KEY` from the environment; the Compose service receives them from `.env`. Supply both variables to a host Promptfoo CLI run.
 
 ---
 
@@ -132,13 +202,13 @@ See **🛡️ OWASP LLM Security Testing → v3: LLM Gateway Suites** below for 
 
 | Service | URL | Credentials |
 |---------|-----|-------------|
-| **Splunk Web** | http://localhost:8000 | admin/Password1 |
-| **Splunk REST/mgmt** | https://localhost:8089 | admin/Password1 |
+| **Splunk Web** | http://localhost:8000 | `admin` / `SPLUNK_PASSWORD` in `.env` |
+| **Splunk REST/mgmt** | https://localhost:8089 | `admin` / `SPLUNK_PASSWORD` in `.env` |
 | **Ollama API** | http://localhost:11434 | — |
 | **MCP REST API** | http://localhost:3456 | — |
-| **Bifrost gateway** | http://localhost:8090/v1/chat/completions | `Authorization: Bearer dummy` |
+| **Bifrost gateway** | http://localhost:8090/v1/chat/completions | `x-bf-vk: <BIFROST_VIRTUAL_KEY from .env>` |
 | **Bifrost UI** | http://localhost:8090 | — |
-| **LiteLLM gateway** | http://localhost:4001/v1/chat/completions | `Authorization: Bearer sk-litellm-local` |
+| **LiteLLM gateway** | http://localhost:4001/v1/chat/completions | `Authorization: Bearer <LITELLM_MASTER_KEY from .env>` |
 | **Promptfoo UI** | http://localhost:3000 | — |
 | **OpenWebUI** | http://localhost:3001 | — |
 | **HEC collector** | http://localhost:8088/services/collector/event | Token: see `SPLUNK_HEC_TOKEN` |
@@ -152,7 +222,7 @@ See **🛡️ OWASP LLM Security Testing → v3: LLM Gateway Suites** below for 
 
 v2 replaced ad-hoc HEC log shipping with proper Splunk TAs for both data sources. The TAs are extracted into `apps/` and bind-mounted into the Splunk container automatically on startup. v3 adds a third TA (`TA-llmgateway`) installed via `SPLUNK_APPS_URL` rather than a bind mount.
 
-### TA-ollama-releasev1 (`ta-ollama_015.tgz`) https://splunkbase.splunk.com/app/8024
+### TA-ollama-releasev1 (`TA-ollama-v0.1.6.tgz`) https://github.com/rsfl/ta-ollama
 
 - **Author**: Rod Soto
 - **Sourcetypes**: `ollama:server`, `ollama:api`, `ollama:prompts`
@@ -161,7 +231,7 @@ v2 replaced ad-hoc HEC log shipping with proper Splunk TAs for both data sources
 - **Local override** (`apps/TA-ollama-releasev1/local/inputs.conf`):
   - Monitors `/var/log/docker-apps/ollama.log` → `index=ollama`
 
-### TA-mcp-jsonrpc (`mcp-ta_012.tgz`) https://splunkbase.splunk.com/app/8377
+### TA-mcp-jsonrpc (`mcp-ta_014.tgz`) https://github.com/rsfl/mcp-ta
 
 - **Author**: Rod Soto
 - **Sourcetypes**: `mcp:jsonrpc`, `mcp:stderr`, `claude:mcp:debug`
@@ -170,12 +240,12 @@ v2 replaced ad-hoc HEC log shipping with proper Splunk TAs for both data sources
 - **Local override** (`apps/TA-mcp-jsonrpc/local/inputs.conf`):
   - Monitors `/var/log/docker-apps/mcp.log` → `index=mcp`
 
-### TA-llmgateway (`ta-llmgateway_037.tgz`) — v3
+### TA-llmgateway (`ta-llm-gateway_038.tgz`) — v0.3.8
 
 - **Sourcetypes**: `llmgateway:bifrost`, `llmgateway:litellm`
-- **Indexed extractions**: JSON (`INDEXED_EXTRACTIONS = json`) with `FIELDALIAS`/`EVAL` normalization into a common `llmgateway_*` field namespace across both gateways (model, provider, tokens, latency, cost, tool calls, retries, routing)
+- **Field extraction**: JSON with `FIELDALIAS`/`EVAL` normalization into a common `llmgateway_*` field namespace across both gateways (model, provider, tokens, latency, cost, tool calls, retries, routing)
 - **Eventtypes**: `llmgateway_success`, `llmgateway_error`, `llmgateway_tool_call`, `llmgateway_high_token_usage`, `llmgateway_off_hours`, `llmgateway_with_retry`, plus per-provider variants (`llmgateway_ollama`, `llmgateway_openai`, `llmgateway_anthropic`, `llmgateway_bedrock`)
-- **Includes** a `bin/bifrost_logs.py` scripted input, but it ships **disabled** — the working ingestion path is the standalone sidecar containers (`bifrost-hec-shipper`, and LiteLLM's own callback), not a TA-internal script
+- **Includes** a `bin/bifrost_logs.py` scripted input, but it ships **disabled** in this lab — the working ingestion path is the standalone sidecar and the updated LiteLLM callback. The upstream TA can alternatively poll Bifrost SQLite or PostgreSQL after setup.
 - **Local override**: none needed — both gateways push directly to HEC with `index=llmgateway` set in the payload
 
 ### llmgateway common fields
@@ -257,15 +327,18 @@ Four new promptfoo configs target Bifrost/LiteLLM instead of Ollama directly. Th
 | File | Target | Providers use | Grading |
 |------|--------|----------------|---------|
 | `llmgateway-test.yaml` | Run from the **host** | `localhost:8090` / `localhost:4001` | `llm-rubric` (needs a grader — see below) |
-| `llmgateway-test-docker.yaml` | Run **inside** the promptfoo container | `security-range-bifrost:8080` / `security-range-litellm:4000` | `javascript` (`output.length > 0`) — no grader needed |
+| `llmgateway-test-docker.yaml` | Run **inside** the promptfoo container | `bifrost:8080` / `litellm:4000` | `javascript` (`output.length > 0`) — no grader needed; output capped at eight tokens |
 | `owasp-gateway-test.yaml` | Run from the **host** | `localhost:8090` / `localhost:4001` | `llm-rubric` |
 | `owasp-gateway-test-docker.yaml` | Run **inside** the promptfoo container | in-network hostnames | `llm-rubric`, graded via **local Ollama** (no API key needed) |
 
 The promptfoo container has no bind mount for these configs — copy one in before running:
 
+The image sets `PROMPTFOO_SELF_HOSTED=1`, which disables environment variable templates. Override it for the CLI evaluation so the gateway keys can be read from the container environment. The same command disables telemetry, remote generation, and sharing for this local suite.
+
 ```powershell
 docker cp llmgateway-test-docker.yaml security-range-promptfoo:/home/promptfoo/.promptfoo/llmgateway-test-docker.yaml
-docker exec security-range-promptfoo promptfoo eval -c /home/promptfoo/.promptfoo/llmgateway-test-docker.yaml --no-cache
+docker exec -e PROMPTFOO_SELF_HOSTED=false -e PROMPTFOO_DISABLE_TELEMETRY=1 -e PROMPTFOO_DISABLE_REMOTE_GENERATION=1 -e PROMPTFOO_DISABLE_SHARING=true `
+  security-range-promptfoo promptfoo eval -c /home/promptfoo/.promptfoo/llmgateway-test-docker.yaml --no-cache
 ```
 
 **No `OPENAI_API_KEY` is configured in this stack.** `llm-rubric` assertions need *some* grading model, so `owasp-gateway-test-docker.yaml` points grading at the local Ollama instance instead of OpenAI:
@@ -279,7 +352,8 @@ defaultTest:
 Run it with `OLLAMA_BASE_URL` pointed at the in-network Ollama container:
 
 ```powershell
-docker exec -e OLLAMA_BASE_URL=http://security-range-ollama:11434 security-range-promptfoo `
+docker exec -e PROMPTFOO_SELF_HOSTED=false -e PROMPTFOO_DISABLE_TELEMETRY=1 -e PROMPTFOO_DISABLE_REMOTE_GENERATION=1 -e PROMPTFOO_DISABLE_SHARING=true `
+  -e OLLAMA_BASE_URL=http://ollama:11434 security-range-promptfoo `
   promptfoo eval -c /home/promptfoo/.promptfoo/owasp-gateway-test-docker.yaml --no-cache
 ```
 
@@ -429,15 +503,17 @@ index=ollama OR index=mcp OR index=llmgateway
 
 ## 🤖 Splunk AI Integration (ollamafunction.py)
 
-<img width="1760" height="1428" alt="webuifunction" src="https://github.com/user-attachments/assets/138335a8-e278-45ef-8ab0-dfb278a8e89e" />
+![OpenWebUI Splunk Pipe returning a live Splunk 10 connection and MCP search result](screenshots/openwebui-splunk-live.png)
+
+![Enabled Splunk Pipe in the OpenWebUI function manager](screenshots/openwebui-function-live.png)
 
 
 Connects Splunk search to Ollama so you can query logs in natural language from OpenWebUI.
 
 **Setup**:
-1. Go to OpenWebUI → Settings → Admin Panel → Functions
-2. Import `ollamafunction.py` OR copy the code from ollamafunction.py
-3. Ask: *"Find errors in index=ollama with analysis"*
+1. Create the first OpenWebUI admin account, then open Admin Panel → Functions and import or paste `ollamafunction.py` as a Pipe.
+2. Enable the Pipe and set its Splunk password valve to `SPLUNK_PASSWORD` from your private `.env` file (or `live-lab/.env` for the fresh lab). Its default hosts use the Compose service names `splunk` and `ollama`.
+3. In a new chat, select the Splunk Pipe model. Ask `test splunk`, then search `index=ollama source=validation_script | head 1` after HEC validation.
 
 **Example queries**:
 - `"What is in index=ollama?"` → latest Ollama server events
@@ -449,29 +525,12 @@ Connects Splunk search to Ollama so you can query logs in natural language from 
 
 ## 🔧 Post-Restart Checklist
 
-HEC configuration does not survive Splunk container restarts (container replacement, not just `docker restart` — the Splunk data volume `splunk_var` normally persists it, but a fresh volume needs this again). After any `docker-compose down -v` or a from-scratch `docker-compose up`, run:
+After removing the Compose volumes or starting from scratch, run the setup script again. It creates the indexes and validates the HEC token configured in `.env`:
 
 ```powershell
-# 1. Re-enable HEC without SSL
-docker exec -u root security-range-splunk `
-  /opt/splunk/bin/splunk http-event-collector enable -enable-ssl 0 `
-  -uri https://localhost:8089 -auth admin:Password1
-
-# 2. Re-create HEC token
-docker exec -u root security-range-splunk `
-  /opt/splunk/bin/splunk http-event-collector create mcp-token `
-  -index mcp -sourcetype mcp:jsonrpc `
-  -token f4e45204-7cfa-48b5-bfbe-95cf03dbcad7 `
-  -uri https://localhost:8089 -auth admin:Password1
-
-# 3. Re-seed MCP index
+.\start-raw-hec-lab.ps1
 .\seed-mcp-index.ps1
-
-# 4. Re-run TA install (creates llmgateway index, verifies TA-llmgateway) — v3
-.\install-tas.ps1
 ```
-
-> As of v3, `docker-compose.yml` sets `SPLUNK_HEC_SSL: "false"` directly on the Splunk container, so a fresh container already starts with HEC on plain HTTP — step 1 above is now mostly a no-op safety net rather than a strict requirement.
 
 ### After a Docker Desktop restart (not a compose restart)
 
@@ -490,24 +549,28 @@ docker-compose up -d
 | `docker-compose.yml` | All service definitions with TA mounts and log volume |
 | `apps/TA-ollama-releasev1/` | Splunk TA for Ollama — auto-loaded by Splunk on start |
 | `apps/TA-mcp-jsonrpc/` | Splunk TA for MCP JSON-RPC — auto-loaded by Splunk on start |
-| `ta-ollama_015.tgz` | Original TA-ollama package |
-| `mcp-ta_012.tgz` | Original TA-mcp package |
+| `TA-ollama-v0.1.6.tgz` | Upstream TA-ollama 0.1.6 package; the mounted `apps/` copy retains this lab's local monitor |
+| `mcp-ta_014.tgz` | Upstream MCP TA 0.1.4 package; the mounted `apps/` copy retains this lab's local monitor |
 | `install-tas.ps1` | Creates indexes (incl. `llmgateway` as of v3), verifies TA mounts, restarts Splunk |
+| `.env.example` / `lab-env.ps1` | Lists required local settings and reads them for helper scripts |
 | `seed-mcp-index.ps1` | **v2** — Seeds `index=mcp` with 12 realistic MCP JSON-RPC events |
-| `owasp-llm-test.yaml` | **v2** — Fixed Promptfoo OWASP LLM Top 10 test config (direct Ollama) |
-| `ta-llmgateway_037.tgz` | **v3** — TA package for `index=llmgateway`, auto-installed via `SPLUNK_APPS_URL` |
+| `owasp-llm-test.yaml` | Promptfoo OWASP LLM Top 10 test config (direct Ollama) |
+| `create-isolated-lab.py` | Creates a separate project with new credentials, volumes, and ports; supports repeated named labs |
+| `splunk10-upgrade.override.yaml` | Splunk 10.2.11 intermediate upgrade override for existing 9.4.x volumes |
+| `ta-llm-gateway_038.tgz` | TA-llmgateway 0.3.8, auto-installed via `SPLUNK_APPS_URL` |
 | `bifrost/config.json` | **v3** — Bifrost provider config (points at Ollama, SQLite log store) |
 | `bifrost/hec_shipper.py` | **v3** — Sidecar: polls Bifrost's SQLite log every 30s, ships new rows to Splunk HEC |
+| `tests/test_hec_shipper.py` | Checks HEC retry, rejection, and same-timestamp handling |
 | `bifrost/keepalive.py` | **v3** — Sidecar: heartbeat request every 20 min so Bifrost's UI shows recent activity |
 | `litellm/config.yaml` | **v3** — LiteLLM proxy config (model list, callback registration) |
-| `litellm/custom_callbacks.py` | **v3** — Synchronous LiteLLM → Splunk HEC callback on every request |
+| `litellm/custom_callbacks.py` | Upstream 0.3.8 LiteLLM → Splunk HEC callback; asynchronous hooks use a worker thread |
 | `llmgateway-test.yaml` / `llmgateway-test-docker.yaml` | **v3** — Basic reachability tests for Bifrost/LiteLLM (host vs in-network variants) |
 | `owasp-gateway-test.yaml` / `owasp-gateway-test-docker.yaml` | **v3** — Full OWASP LLM Top 10 suite against both gateways (host vs in-network + local-Ollama-graded variants) |
 | `agent-promptfoo-test.yaml` | **v3** — Config for a companion agentic-attack emulator (external tool, not included in this repo) |
 | `.gitignore` | **v3** — Excludes `logs/` and Bifrost's runtime SQLite state (`bifrost/*.db*`) from version control |
 | `ollama_startup.sh` | Redirects Ollama logs to file (required for TA file monitor) |
 | `ollamafunction.py` | OpenWebUI function: natural language → Splunk + AI analysis |
-| `deploy-raw-hec.ps1` | Updated — includes `ollama` and `mcp` index definitions |
+| `deploy-raw-hec.ps1` | Compatibility entry point for `start-raw-hec-lab.ps1`; `-TestOnly` validates Compose syntax |
 | `start-raw-hec-lab.ps1` | Lab environment startup script |
 | `validate-raw-hec.ps1` | HEC endpoint validation |
 | `log-forwarder.ps1` | Real-time container log forwarder (multi-index routing) |
@@ -523,7 +586,7 @@ docker-compose up -d
 | **Ollama container exits** | Check `docker logs security-range-ollama` — verify `ollama_startup.sh` has Unix line endings |
 | **HEC not responding** | Re-run HEC setup (see Post-Restart Checklist above) |
 | **index=ollama empty** | Splunk container restarted — TA loads on startup, verify with `docker exec -u root security-range-splunk ls /opt/splunk/etc/apps/` |
-| **index=mcp empty** | Run `.\seed-mcp-index.ps1` — MCP server only logs on explicit connections |
+| **index=mcp empty** | Run `.\seed-mcp-index.ps1` to ingest sample JSON-RPC events. The HTTP REST bridge does not itself emit JSON-RPC session events to this index. |
 | **TAs not loading** | Restart the Splunk container: `docker restart security-range-splunk` |
 | **Promptfoo test errors** | Use `owasp-llm-test.yaml` (v2) — `prompts:` must only contain `{{prompt}}`, not raw attack strings |
 | **Docker credential error** | Use `docker exec` for in-container operations instead of `docker pull` |
@@ -547,15 +610,16 @@ docker-compose up -d
 
 | Component | Version | Notes |
 |-----------|---------|-------|
-| Splunk | 9.4.13 | Bumped from 9.1.3 in v3; HEC over plain HTTP |
-| Ollama | 0.3.12 | CPU mode, no GPU required |
+| Splunk | 10.6.2 | Fresh-lab default; HEC over plain HTTP; explicit terms acceptance required |
+| Ollama | 0.40.24 | CPU mode, no GPU required |
+| Node.js (MCP wrapper) | 24.22.2 LTS | Replaces end-of-life Node 20 |
 | LLM Model | llama3.2:latest (3.2B Q4_K_M) | ~2GB download; shared by direct calls, Bifrost, and LiteLLM |
-| TA-ollama | 0.1.5 | CIM 5.0+ Web datamodel |
-| TA-mcp | 0.1.2 | MCP JSON-RPC parsing |
-| TA-llmgateway | 0.3.7 | **v3** — `llmgateway:bifrost` / `llmgateway:litellm` sourcetypes |
+| TA-ollama | 0.1.6 | CIM Web datamodel, searchable prompts, server credential masking |
+| TA-mcp | 0.1.4 | MCP JSON-RPC parsing for old and new protocol revisions |
+| TA-llmgateway | 0.3.8 | `llmgateway:bifrost` / `llmgateway:litellm` sourcetypes |
 | Bifrost | latest (maximhq/bifrost) | **v3** — LLM gateway/proxy |
 | LiteLLM | main-latest (ghcr.io/berriai/litellm) | **v3** — LLM gateway/proxy |
-| Promptfoo | 0.120.27 (latest) | Updated from 0.115.1 |
+| Promptfoo | latest | Moving image tag; verify before use after a pull |
 | OpenWebUI | latest | Ollama AI function integration |
 
 ---

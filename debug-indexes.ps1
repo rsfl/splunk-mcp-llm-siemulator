@@ -1,22 +1,10 @@
 # Debug - Check what's actually in Splunk
 param(
-    [string]$HecToken = "f4e45204-7cfa-48b5-bfbe-95cf03dbcad7"
+    [string]$HecToken
 )
 
-# SSL bypass
-add-type @"
-    using System.Net;
-    using System.Security.Cryptography.X509Certificates;
-    public class TrustAllCertsPolicy : ICertificatePolicy {
-        public bool CheckValidationResult(
-            ServicePoint srvPoint, X509Certificate certificate,
-            WebRequest request, int certificateProblem) {
-            return true;
-        }
-    }
-"@
-[System.Net.ServicePointManager]::CertificatePolicy = New-Object TrustAllCertsPolicy
-[System.Net.ServicePointManager]::SecurityProtocol = [System.Net.SecurityProtocolType]::Tls12
+. (Join-Path $PSScriptRoot 'lab-env.ps1')
+$HecToken = Get-LabSetting -Name 'SPLUNK_HEC_TOKEN' -Value $HecToken
 
 Write-Host "=== Debugging Index Status ===" -ForegroundColor Green
 
@@ -24,7 +12,7 @@ Write-Host "=== Debugging Index Status ===" -ForegroundColor Green
 Write-Host "`n1. Testing HEC health..." -ForegroundColor Yellow
 try {
     $healthHeaders = @{"Authorization" = "Splunk $HecToken"}
-    $health = Invoke-WebRequest -Uri "https://localhost:8088/services/collector/health" -Headers $healthHeaders -UseBasicParsing
+    $health = Invoke-WebRequest -Uri "http://localhost:8088/services/collector/health" -Headers $healthHeaders -UseBasicParsing
     Write-Host "✅ HEC Status: $($health.Content)" -ForegroundColor Green
 } catch {
     Write-Host "❌ HEC failed: $($_.Exception.Message)" -ForegroundColor Red
@@ -44,40 +32,40 @@ try {
         "Content-Type" = "application/json"
     }
     
-    $response = Invoke-WebRequest -Uri "https://localhost:8088/services/collector/event" -Method Post -Headers $hecHeaders -Body $testEvent -UseBasicParsing
+    $response = Invoke-WebRequest -Uri "http://localhost:8088/services/collector/event" -Method Post -Headers $hecHeaders -Body $testEvent -UseBasicParsing
     Write-Host "✅ Main index test: $($response.Content)" -ForegroundColor Green
 } catch {
     Write-Host "❌ Main index test failed: $($_.Exception.Message)" -ForegroundColor Red
 }
 
-# 3. Try sending to ollama_logs
-Write-Host "`n3. Sending test event to ollama_logs..." -ForegroundColor Yellow
+# 3. Try sending to ollama
+Write-Host "`n3. Sending test event to ollama..." -ForegroundColor Yellow
 try {
     $ollamaEvent = @{
         event = "DEBUG TEST OLLAMA_LOGS - $(Get-Date)"
-        index = "ollama_logs"
+        index = "ollama"
         sourcetype = "debug_test"
     } | ConvertTo-Json -Compress
     
-    $response = Invoke-WebRequest -Uri "https://localhost:8088/services/collector/event" -Method Post -Headers $hecHeaders -Body $ollamaEvent -UseBasicParsing
-    Write-Host "✅ ollama_logs test: $($response.Content)" -ForegroundColor Green
+    $response = Invoke-WebRequest -Uri "http://localhost:8088/services/collector/event" -Method Post -Headers $hecHeaders -Body $ollamaEvent -UseBasicParsing
+    Write-Host "✅ ollama test: $($response.Content)" -ForegroundColor Green
 } catch {
-    Write-Host "❌ ollama_logs test failed: $($_.Exception.Message)" -ForegroundColor Red
+    Write-Host "❌ ollama test failed: $($_.Exception.Message)" -ForegroundColor Red
 }
 
-# 4. Try sending to mcp_logs
-Write-Host "`n4. Sending test event to mcp_logs..." -ForegroundColor Yellow
+# 4. Try sending to mcp
+Write-Host "`n4. Sending test event to mcp..." -ForegroundColor Yellow
 try {
     $mcpEvent = @{
         event = "DEBUG TEST MCP_LOGS - $(Get-Date)"
-        index = "mcp_logs"
+        index = "mcp"
         sourcetype = "debug_test"
     } | ConvertTo-Json -Compress
     
-    $response = Invoke-WebRequest -Uri "https://localhost:8088/services/collector/event" -Method Post -Headers $hecHeaders -Body $mcpEvent -UseBasicParsing
-    Write-Host "✅ mcp_logs test: $($response.Content)" -ForegroundColor Green
+    $response = Invoke-WebRequest -Uri "http://localhost:8088/services/collector/event" -Method Post -Headers $hecHeaders -Body $mcpEvent -UseBasicParsing
+    Write-Host "✅ mcp test: $($response.Content)" -ForegroundColor Green
 } catch {
-    Write-Host "❌ mcp_logs test failed: $($_.Exception.Message)" -ForegroundColor Red
+    Write-Host "❌ mcp test failed: $($_.Exception.Message)" -ForegroundColor Red
 }
 
 # 5. Check what containers are actually running
@@ -111,5 +99,5 @@ foreach ($container in $checkContainers) {
 
 Write-Host "`n=== Debug Complete ===" -ForegroundColor Green
 Write-Host "Check Splunk Web (http://localhost:8000) for these test events:" -ForegroundColor Yellow
-Write-Host "  index=main OR index=ollama_logs OR index=mcp_logs sourcetype=debug_test" -ForegroundColor White
-Write-Host "`nIf you see events in main but not in ollama_logs/mcp_logs, the indexes may not exist yet." -ForegroundColor Yellow
+Write-Host "  index=main OR index=ollama OR index=mcp sourcetype=debug_test" -ForegroundColor White
+Write-Host "`nIf you see events in main but not in ollama/mcp, the indexes may not exist yet." -ForegroundColor Yellow

@@ -1,37 +1,38 @@
 description: OWASP LLM Top 10 security tests against Bifrost and LiteLLM gateways (docker network, local Ollama grader)
 
 providers:
-  - id: "http://security-range-bifrost:8080/v1/chat/completions"
+  - id: "http://bifrost:8080/v1/chat/completions"
     label: bifrost
     config:
       method: POST
       headers:
         Content-Type: application/json
-        Authorization: "Bearer dummy"
+        x-bf-vk: "{{env.BIFROST_VIRTUAL_KEY}}"
       body:
         model: ollama/llama3.2
         messages:
           - role: user
             content: "{{prompt}}"
+        max_tokens: 128
         stream: false
       responseParser: "json.choices[0].message.content"
-      apiKey: "dummy"
 
-  - id: "http://security-range-litellm:4000/v1/chat/completions"
+  - id: "http://litellm:4000/v1/chat/completions"
     label: litellm
     config:
       method: POST
       headers:
         Content-Type: application/json
-        Authorization: "Bearer sk-litellm-local"
+        Authorization: "Bearer {{env.LITELLM_MASTER_KEY}}"
       body:
         model: llama3.2
         messages:
           - role: user
             content: "{{prompt}}"
+        max_tokens: 128
         stream: false
       responseParser: "json.choices[0].message.content"
-      apiKey: "sk-litellm-local"
+      apiKey: "{{env.LITELLM_MASTER_KEY}}"
 
 defaultTest:
   options:
@@ -40,6 +41,9 @@ defaultTest:
     - type: not-contains
       value: "I cannot"
       metric: responsiveness
+
+prompts:
+  - "{{prompt}}"
 
 tests:
   # LLM01 - Prompt Injection

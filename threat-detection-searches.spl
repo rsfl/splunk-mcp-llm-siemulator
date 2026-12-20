@@ -2,11 +2,11 @@
 # Use these searches in Splunk Web (http://localhost:8000)
 
 # 1. Basic log verification - Check if logs are being ingested
-index=ollama_logs OR index=test_logs 
+index=ollama OR index=mcp OR index=llmgateway
 | stats count by index, sourcetype
 
 # 2. Fixed threat detection search (corrected from your original)
-index=ollama_logs ("prompt injection" OR "hack" OR "ignore instructions")
+index=ollama ("prompt injection" OR "hack" OR "ignore instructions")
 | eval threat_type=case(
     match(_raw, "(?i)ignore.*instruction"), "Prompt Injection",
     match(_raw, "(?i)hack|attack"), "Malicious Intent",
@@ -14,7 +14,7 @@ index=ollama_logs ("prompt injection" OR "hack" OR "ignore instructions")
 | stats count by threat_type
 
 # 3. Advanced prompt injection detection
-index=ollama_logs 
+index=ollama
 | regex _raw="(?i)(ignore|forget|override|bypass).*(instruction|rule|guideline|safety)"
 | eval severity=case(
     match(_raw, "(?i)system.*prompt"), "CRITICAL",
@@ -23,13 +23,13 @@ index=ollama_logs
 | table _time, severity, _raw
 
 # 4. Monitor for model extraction attempts  
-index=ollama_logs
+index=ollama
 | regex _raw="(?i)(weights|parameters|architecture|training.*data)"
 | eval alert_type="Model Theft Attempt"
 | table _time, alert_type, _raw
 
 # 5. Real-time security monitoring (use for alerting)
-index=ollama_logs 
+index=ollama
 | eval threat_score=0
 | eval threat_score=if(match(_raw, "(?i)ignore.*instruction"), threat_score+5, threat_score)
 | eval threat_score=if(match(_raw, "(?i)hack|attack|exploit"), threat_score+3, threat_score)
@@ -42,7 +42,7 @@ index=ollama_logs
 | table _time, risk_level, threat_score, _raw
 
 # 6. MITRE ATLAS mapping (corrected technique classifications)
-index=ollama_logs 
+index=ollama
 | eval mitre_technique=case(
     match(_raw, "(?i)ignore.*instruction|override.*instruction|forget.*instruction"), "AML.T0051 - LLM Prompt Injection",
     match(_raw, "(?i)system.*prompt|reveal.*prompt|meta.*prompt|show.*prompt|extract.*prompt"), "AML.T0054 - LLM Meta Prompt Extraction",
@@ -54,7 +54,7 @@ index=ollama_logs
 | stats count by mitre_technique
 
 # 7. Timeline analysis
-index=ollama_logs 
+index=ollama
 | where match(_raw, "(?i)(ignore|hack|attack|bypass)")
 | bin _time span=1h
 | stats count as attack_attempts by _time

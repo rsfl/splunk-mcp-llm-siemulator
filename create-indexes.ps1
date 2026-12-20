@@ -1,34 +1,18 @@
-# Create Splunk Indexes via HEC
+# Seed existing Splunk indexes via HEC. Run install-tas.ps1 first.
 param(
-    [string]$HecToken = "f4e45204-7cfa-48b5-bfbe-95cf03dbcad7",
-    [string]$HecUrl = "https://localhost:8088/services/collector/event"
+    [string]$HecToken,
+    [string]$HecUrl = "http://localhost:8088/services/collector/event"
 )
 
-# SSL bypass
-add-type @"
-    using System.Net;
-    using System.Security.Cryptography.X509Certificates;
-    public class TrustAllCertsPolicy : ICertificatePolicy {
-        public bool CheckValidationResult(
-            ServicePoint srvPoint, X509Certificate certificate,
-            WebRequest request, int certificateProblem) {
-            return true;
-        }
-    }
-"@
-[System.Net.ServicePointManager]::CertificatePolicy = New-Object TrustAllCertsPolicy
-[System.Net.ServicePointManager]::SecurityProtocol = [System.Net.SecurityProtocolType]::Tls12
+. (Join-Path $PSScriptRoot 'lab-env.ps1')
+$HecToken = Get-LabSetting -Name 'SPLUNK_HEC_TOKEN' -Value $HecToken
 
-Write-Host "Creating Splunk indexes by sending test events..." -ForegroundColor Green
+Write-Host "Seeding Splunk indexes with test events..." -ForegroundColor Green
 
 $indexes = @(
-    @{name="ollama_logs"; event="Ollama prompt and system log test - $(Get-Date)"},
-    @{name="mcp_logs"; event="MCP service log test - $(Get-Date)"},
-    @{name="docker_logs"; event="Docker container log test - $(Get-Date)"},
-    @{name="file_logs"; event="File log test - $(Get-Date)"},
-    @{name="system_logs"; event="System log test - $(Get-Date)"},
-    @{name="n8n_logs"; event="n8n workflow log test - $(Get-Date)"},
-    @{name="security_reports"; event="Security report test - $(Get-Date)"}
+    @{name="ollama"; event="Ollama index test - $(Get-Date)"},
+    @{name="mcp"; event="MCP index test - $(Get-Date)"},
+    @{name="llmgateway"; event="LLM gateway index test - $(Get-Date)"}
 )
 
 foreach ($idx in $indexes) {
@@ -48,13 +32,13 @@ foreach ($idx in $indexes) {
             "Content-Type" = "application/json"
         }
         
-        Write-Host "Creating index: $($idx.name)..." -ForegroundColor Yellow
+        Write-Host "Seeding index: $($idx.name)..." -ForegroundColor Yellow
         $response = Invoke-WebRequest -Uri $HecUrl -Method Post -Headers $headers -Body $payload -TimeoutSec 10 -UseBasicParsing
         
         if ($response.StatusCode -eq 200) {
             Write-Host "✅ Successfully sent event to $($idx.name)" -ForegroundColor Green
         } else {
-            Write-Host "❌ Failed to create $($idx.name): $($response.StatusCode)" -ForegroundColor Red
+            Write-Host "❌ Failed to seed $($idx.name): $($response.StatusCode)" -ForegroundColor Red
         }
         
         Start-Sleep 1
@@ -65,6 +49,6 @@ foreach ($idx in $indexes) {
 }
 
 Write-Host ""
-Write-Host "Index creation complete!" -ForegroundColor Green
+Write-Host "Index seeding complete!" -ForegroundColor Green
 Write-Host "Wait 30 seconds, then search in Splunk:" -ForegroundColor Yellow
 Write-Host "  index=* | stats count by index" -ForegroundColor White

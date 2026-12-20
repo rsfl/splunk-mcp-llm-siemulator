@@ -13,9 +13,10 @@
 # disabled = false
 #
 # Common Ollama log paths:
-#   Windows: C:\ProgramData\Ollama\logs\ollama.log
-#   Linux: ~/.ollama/logs/server.log or /var/log/ollama/ollama.log
-# For more linux instructions on how to collect logs please visit github.com/rosplk/ta-ollama
+#   Windows: %LOCALAPPDATA%\Ollama\server.log (C:\Users\<user>\AppData\Local\Ollama)
+#   macOS:   ~/.ollama/logs/server.log
+#   Linux:   journald by default; /var/log/ollama/ollama.log once file logging is set up
+# For more linux instructions on how to collect logs please visit github.com/rsfl/ta-ollama
 
 # HTTP Event Collector (HEC) Sourcetypes
 # 

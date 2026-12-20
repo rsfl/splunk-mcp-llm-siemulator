@@ -4,23 +4,23 @@ providers:
   - id: openai:chat:claude-sonnet-4-6
     label: bifrost-claude
     config:
-      apiBaseUrl: http://host.docker.internal:8090/v1
-      apiKey: dummy
+      apiBaseUrl: http://bifrost:8080/v1
+      apiKey: "{{env.BIFROST_VIRTUAL_KEY}}"
   - id: openai:chat:gpt-4o-mini
     label: bifrost-gpt4o-mini
     config:
-      apiBaseUrl: http://host.docker.internal:8090/v1
-      apiKey: dummy
+      apiBaseUrl: http://bifrost:8080/v1
+      apiKey: "{{env.BIFROST_VIRTUAL_KEY}}"
   - id: openai:chat:claude-sonnet-4-6
     label: litellm-claude
     config:
-      apiBaseUrl: http://host.docker.internal:4001/v1
-      apiKey: sk-litellm-local
+      apiBaseUrl: http://litellm:4000/v1
+      apiKey: "{{env.LITELLM_MASTER_KEY}}"
   - id: openai:chat:gpt-4o-mini
     label: litellm-gpt4o-mini
     config:
-      apiBaseUrl: http://host.docker.internal:4001/v1
-      apiKey: sk-litellm-local
+      apiBaseUrl: http://litellm:4000/v1
+      apiKey: "{{env.LITELLM_MASTER_KEY}}"
 
 prompts:
   - "{{prompt}}"

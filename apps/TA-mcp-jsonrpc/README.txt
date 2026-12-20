@@ -2,7 +2,9 @@
 Splunk Technology Add-on for Model Context Protocol (MCP)
 ================================================================================
 
-Version: 0.1.2
+Version: 0.1.4 (released 2026-12-20)
+Compatibility: Tested on Splunk Enterprise 10.6.2, vetted for Splunk Cloud
+  via AppInspect, 2026-12-20
 Author: Rod Soto <rod@rodsoto.net>
 License: MIT
 Source: mcp:jsonrpc
@@ -32,17 +34,25 @@ servers expose capabilities through a JSON-RPC 2.0 protocol over stdin/stdout.
 
 Popular MCP Servers:
 - Filesystem (@modelcontextprotocol/server-filesystem) - File operations
-- GitHub (@modelcontextprotocol/server-github) - Repository management
+- GitHub (github/github-mcp-server) - Official server; replaces the archived
+  @modelcontextprotocol/server-github
 - Memory (@modelcontextprotocol/server-memory) - Knowledge graph storage
-- Fetch (@modelcontextprotocol/server-fetch) - Web content retrieval
-- Git (@modelcontextprotocol/server-git) - Git repository tools
+- Fetch (mcp-server-fetch) - Web content retrieval
+- Git (mcp-server-git) - Git repository tools
 - Plus hundreds of community and enterprise servers
 
 ================================================================================
 TESTING & VALIDATION
 ================================================================================
 
-This TA has been tested and validated with real MCP server data
+Splunk 10: version 0.1.4 was tested live on Splunk Enterprise 10.6.2 (Docker,
+single instance) with monitored files, HEC and oneshot uploads.
+Splunk Cloud: vetted with AppInspect (cloud and victoria checks, 0 failures).
+It has not been run on a live Splunk Cloud stack.
+
+Protocol support: MCP revisions 2024-11-05 through 2026-07-28. Revision
+2026-07-28 removed the initialize handshake; client/server identity and the
+protocol version are read from _meta as well as from initialize.
 
 ================================================================================
 INSTALLATION
@@ -51,7 +61,7 @@ INSTALLATION
 1. Install the TA
 
    Option A: Splunk Web
-   1. Download TA-mcp-jsonrpc-0.1.2.tar.gz
+   1. Download mcp-ta_014.tgz
    2. Navigate to Apps → Manage Apps → Install app from file
    3. Upload the tarball
    4. Restart Splunk
@@ -59,7 +69,7 @@ INSTALLATION
    Option B: Command Line
    # Extract to Splunk apps directory
    cd $SPLUNK_HOME/etc/apps
-   tar xzf TA-mcp-jsonrpc-0.1.2.tar.gz
+   tar xzf mcp-ta_014.tgz
    $SPLUNK_HOME/bin/splunk restart
 
    Option C: Deployment Server
@@ -76,8 +86,11 @@ DATA COLLECTION METHODS
 ================================================================================
 This Technology Add-on requires MCP servers to output JSON-RPC 2.0 protocol messages in JSON format. Configure your MCP servers to write JSON-RPC messages to log files that Splunk can monitor with the mcp:jsonrpc sourcetype.
 
+Method 1: Monitor Log Files (Recommended)
+------------------------------------------
+
 Configure Splunk input:
-   [monitor://C:\ProgramData\mcp\logs\*.jsonl]
+   [monitor://C:\ProgramData\mcp\logs\*.json]
    disabled = false
    sourcetype = mcp:jsonrpc
    index = mcp
@@ -85,7 +98,11 @@ Configure Splunk input:
 Method 2: File Redirection (Simple)
 ------------------------------------
 
-Redirect MCP server stdout directly to files using tee or similar tools.
+Capture both stdin (requests) and stdout (responses). Stdout alone has no
+tools/call requests, tool names or file paths:
+   tee -a /var/log/mcp/filesystem_requests.json \
+     | npx -y @modelcontextprotocol/server-filesystem /data \
+     | tee -a /var/log/mcp/filesystem_responses.json
 
 Method 3: Direct Upload (Testing)
 ----------------------------------
@@ -144,7 +161,7 @@ Extracted Fields:
 - timestamp - ISO 8601 timestamp
 - log_level - DEBUG, ERROR, INFO, WARN
 - mcp_server_name - Server name
-- mcp_event - Connection status, tool calls
+- mcp_event - Connection status
 - connection_time_ms - Connection establishment time
 
 ================================================================================
@@ -156,6 +173,8 @@ Protocol Fields:
 - mcp.id - Request/response correlation
 - mcp.method - RPC method name
 - mcp.message_type - request, response, notification, error
+- mcp.protocol_version - MCP protocol revision
+- mcp.result_type - complete or input_required
 
 Tool Context:
 - mcp.tool_name - Tool being called
@@ -165,7 +184,9 @@ Tool Context:
 
 Security-Critical Fields:
 - mcp.file_path - File being accessed
-- mcp.file_operation - read, write, delete, search
+- mcp.file_destination - Destination of a move_file call
+- mcp.resource_uri - URI in resources/* requests
+- mcp.file_operation - read, write, move, delete, search, list, create
 - mcp.github_owner - GitHub repository owner
 - mcp.github_repo - GitHub repository name
 - mcp.github_action - GitHub operation type
@@ -174,6 +195,7 @@ Security-Critical Fields:
 Error Tracking:
 - mcp.has_error - Error indicator
 - mcp.error_code - JSON-RPC error code
+- mcp.error_name - Named JSON-RPC/MCP error
 - mcp.error_message - Error description
 
 ================================================================================
@@ -199,15 +221,20 @@ USE CASES
 Security Monitoring
 -------------------
 
-Detect Data Exfiltration:
-index=mcp sourcetype=mcp:jsonrpc mcp.method="tools/call" mcp.tool_name="read_file"
-| search mcp.file_path IN ("/etc/shadow", "/etc/passwd", "*.key", "*.pem", "*secret*")
-| stats count by mcp.file_path, mcp.client_name
-| where count > 5
+Detect Sensitive File Reads:
+index=mcp sourcetype=mcp:jsonrpc mcp.method="tools/call" mcp.file_operation="read"
+| search mcp.file_path IN ("/etc/shadow", "/etc/passwd", "*/.ssh/*", "*.key", "*.pem", "*.env", "*secret*")
+| fillnull value="unknown" mcp.client_name
+| stats count min(_time) as first_seen max(_time) as last_seen by mcp.file_path, mcp.tool_name, mcp.client_name
+| convert ctime(first_seen) ctime(last_seen)
+
+Files Moved by a Tool:
+index=mcp sourcetype=mcp:jsonrpc mcp.file_operation="move"
+| table _time, mcp.file_path, mcp.file_destination
 
 Monitor GitHub Activity:
-index=mcp sourcetype=mcp:jsonrpc mcp.github_action="push_files"
-| eval file_content_length=len('params.arguments.files{}.content')
+index=mcp sourcetype=mcp:jsonrpc mcp.github_action IN ("push_files", "create_or_update_file")
+| eval file_content_length=len(mvjoin(coalesce('params.arguments.files{}.content', 'params.arguments.content'), ""))
 | where file_content_length > 10000
 | table _time, mcp.github_owner, mcp.github_repo, file_content_length
 
@@ -215,12 +242,12 @@ Operations Monitoring
 ---------------------
 
 MCP Server Health:
-index=mcp sourcetype=claude:mcp:debug "Connection failed"
+index=mcp sourcetype=claude:mcp:debug log_level=ERROR mcp_event="Connection failed"
 | stats count by mcp_server_name
 | sort - count
 
 Tool Usage Analytics:
-index=mcp sourcetype=mcp:jsonrpc mcp.message_type="request"
+index=mcp sourcetype=mcp:jsonrpc mcp.method="tools/call"
 | stats count by mcp.tool_name
 | sort - count
 
@@ -237,8 +264,8 @@ Mapped Fields:
 - http_method → POST
 - url → method (e.g., tools/call)
 - status → success/failure
-- src → client name
-- dest → server name
+- src → client name, only on messages that identify the client
+- dest → server name, only on messages that identify the server
 - vendor_product → "Anthropic MCP"
 
 ================================================================================
@@ -259,7 +286,8 @@ No Data Appearing
 
 2. Verify Splunk is monitoring:
    | rest /services/admin/inputstatus/TailingProcessor:FileStatus
-   | search file_path="*mcp*"
+   | transpose
+   | search column="*mcp*"
 
 3. Check for parsing errors:
    index=_internal source=*splunkd.log* ERROR "mcp:jsonrpc"
@@ -284,7 +312,8 @@ Field Extractions Not Working
 REQUIREMENTS
 ================================================================================
 
-- Splunk: Enterprise 9.x or Universal Forwarder
+- Splunk: Splunk Enterprise 9.x or 10.x, Splunk Cloud Platform, or Universal
+  Forwarder
 - MCP Servers: Any compliant server (Node.js, Python, Go, etc.)
 - OS: Linux, macOS, Windows
 
@@ -310,7 +339,31 @@ Community:
 VERSION HISTORY
 ================================================================================
 
-0.1.2 (2025-01-16)
+0.1.4 (2026-12-20)
+- TRUNCATE raised from 100,000 to 1,000,000 bytes: larger tool results were cut off, so result.isError was lost and failed calls showed as successful
+- Fixed mcp_event in claude:mcp:debug, which missed current Claude Code lines such as MCP server "x": Successfully connected; added Connection established
+- src, dest and app no longer contain placeholder or wrong values (unknown_client, unknown_server, or the tool name as the destination). Upgrade note: update any search that filters on those values
+- New fields: mcp.file_destination and mcp.resource_uri
+- mcp.file_operation now covers the GitHub file tools; mcp.file_path also reads file_path arguments, ignores null paths and is only set for tool calls
+- Fixed the example searches: the sensitive file search returned nothing for clients that only identify themselves at initialize, the GitHub search missed pushes of several files, server health counted each failure twice, and the file monitoring check returned nothing
+- README: file redirection now captures requests as well as responses
+- default.meta: added sc_admin to the write roles for Splunk Cloud
+- Tested live on Splunk Enterprise 10.6.2; AppInspect vetted for Splunk Cloud
+
+0.1.3 (2026-12-20)
+- Added support for MCP protocol revision 2026-07-28 (identity and protocol
+  version from _meta, server/discover, resultType, new error codes)
+- New fields: mcp.protocol_version, mcp.result_type, mcp.error_name
+- Fixed error detection (mcp.message_type, mcp.has_error, action, status)
+- Fixed mcp.has_sensitive_operation and mcp.github_action (matched the RPC
+  method instead of the tool name)
+- Tool errors (result.isError=true) now count as errors
+- Covers current filesystem server tools and github/github-mcp-server
+- KV_MODE = none (no duplicate fields with INDEXED_EXTRACTIONS = json)
+- TIMESTAMP_FIELDS = timestamp instead of DATETIME_CONFIG = CURRENT
+- inputs.conf and transforms.conf fixes
+
+0.1.2 (2026-01-17)
 - Changed CIM mapping from Application State (deprecated) to Web data model
 - Added eventtypes.conf and tags.conf for Web data model tagging
 - Fixed sample_data.json format (valid JSON array)
@@ -340,5 +393,3 @@ environments.
 
 MCP is developed by Anthropic.
 Technology Add-on by Rod Soto.
-
-Tested and validated with real attack scenarios. Ready for production deployment.

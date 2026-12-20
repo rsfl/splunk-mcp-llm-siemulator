@@ -1,68 +1,77 @@
-# start-raw-hec-lab.ps1
-# Start Splunk Raw HEC MCP LLM SIEMulator on Windows by Rod Soto
+# Start the local SIEMulator, install the Splunk indexes, and pull the test model.
+param(
+    [switch]$SkipValidation,
+    [switch]$SkipModelPull
+)
 
-param([switch]$SkipValidation)
+$ErrorActionPreference = 'Stop'
+$labDir = Split-Path -Parent $MyInvocation.MyCommand.Path
+Set-Location -LiteralPath $labDir
+. (Join-Path $labDir 'lab-env.ps1')
 
-Write-Host "Starting Raw HEC Lab Environment" -ForegroundColor Cyan
-Write-Host "====================================" -ForegroundColor Cyan
+docker compose version | Out-Null
+if ($LASTEXITCODE -ne 0) { throw 'Docker Compose is unavailable.' }
+docker info --format '{{.ServerVersion}}' | Out-Null
+if ($LASTEXITCODE -ne 0) { throw 'Docker Desktop is not running or is inaccessible.' }
 
-# Check environment file
-if (!(Test-Path ".env")) {
-    Write-Host ".env file not found" -ForegroundColor Red
-    Write-Host "Creating default .env file..." -ForegroundColor Yellow
-    
-    $envContent = @"
-SPLUNK_PASSWORD=Password1
-SPLUNK_HEC_TOKEN=f4e45204-7cfa-48b5-bfbe-95cf03dbcad7
-"@
-    Set-Content -Path ".env" -Value $envContent -Encoding UTF8
-    Write-Host "Default .env file created" -ForegroundColor Green
-}
-
-# Stop existing services
-Write-Host "Stopping existing services..." -ForegroundColor Blue
-docker-compose down --remove-orphans 2>$null
-
-# Start services
-Write-Host "Starting services..." -ForegroundColor Blue
-docker-compose up -d
-
-if ($LASTEXITCODE -ne 0) {
-    Write-Host "Failed to start services" -ForegroundColor Red
-    exit 1
-}
-
-Write-Host "Waiting for services to start..." -ForegroundColor Blue
-Start-Sleep 30
-
-# Validate setup
-if (!$SkipValidation) {
-    Write-Host "Validating setup..." -ForegroundColor Blue
-    if (Test-Path "./validate-raw-hec.ps1") {
-        & "./validate-raw-hec.ps1"
-    } else {
-        Write-Host "Validation script not found, manual validation required" -ForegroundColor Yellow
+if (-not (Test-Path -LiteralPath '.env')) {
+    $existing = docker ps -a --filter 'name=^/security-range-splunk$' --format '{{.Names}}'
+    if ($LASTEXITCODE -ne 0) { throw 'Could not check for an existing Splunk container.' }
+    if ($existing) {
+        throw 'An existing SIEMulator container was found but .env is missing. Restore its credentials in .env before starting.'
     }
+    $password = 'P1!' + [Guid]::NewGuid().ToString('N')
+    $hecToken = [Guid]::NewGuid().ToString()
+    $litellmKey = 'sk-' + [Guid]::NewGuid().ToString('N')
+    $webuiKey = [Guid]::NewGuid().ToString('N') + [Guid]::NewGuid().ToString('N')
+    $bifrostKey = 'sk-bf-' + [Guid]::NewGuid().ToString('N')
+    $lines = @(
+        "SPLUNK_PASSWORD=$password"
+        "SPLUNK_HEC_TOKEN=$hecToken"
+        "LITELLM_MASTER_KEY=$litellmKey"
+        "WEBUI_SECRET_KEY=$webuiKey"
+        "BIFROST_VIRTUAL_KEY=$bifrostKey"
+    )
+    [IO.File]::WriteAllLines((Join-Path $labDir '.env'), $lines, (New-Object Text.UTF8Encoding($false)))
+    Write-Host 'Created .env with unique local credentials. Keep this file private.'
 }
 
-Write-Host ""
-Write-Host "Raw HEC Lab Environment Started!" -ForegroundColor Green
-Write-Host ""
-Write-Host "Access Points:" -ForegroundColor Cyan
-Write-Host "   Splunk Web:  http://localhost:8000 (admin/Password1)" -ForegroundColor White
-Write-Host "   Ollama API:  http://localhost:11434" -ForegroundColor White
-Write-Host "   MCP Service: http://localhost:3456" -ForegroundColor White
-Write-Host "   Promptfoo:   http://localhost:3000" -ForegroundColor White
-Write-Host "   OpenWebUI:   http://localhost:3001" -ForegroundColor White
-Write-Host ""
-Write-Host "Raw HEC Endpoints:" -ForegroundColor Cyan
-Write-Host "   Health:      http://localhost:8088/services/collector/health" -ForegroundColor White
-Write-Host "   Raw Event:   http://localhost:8088/services/collector/raw/1.0" -ForegroundColor White
-Write-Host ""
-Write-Host "Monitoring:" -ForegroundColor Cyan
-Write-Host "   docker-compose logs -f ollama" -ForegroundColor White
-Write-Host "   PowerShell ./log-forwarder.ps1 -Debug" -ForegroundColor White
-Write-Host ""
-Write-Host "Next Steps:" -ForegroundColor Cyan
-Write-Host "   1. Start log forwarder: PowerShell ./log-forwarder.ps1" -ForegroundColor White
-Write-Host "   2. Run OWASP security tests: ./test-owasp-simple.ps1" -ForegroundColor White
+foreach ($name in @('SPLUNK_PASSWORD', 'SPLUNK_HEC_TOKEN', 'LITELLM_MASTER_KEY', 'WEBUI_SECRET_KEY', 'BIFROST_VIRTUAL_KEY')) {
+    Get-LabSetting -Name $name | Out-Null
+}
+
+$termsFlag = $null
+try { $termsFlag = Get-LabSetting -Name 'SPLUNK_GENERAL_TERMS' } catch { }
+if (-not $termsFlag) {
+    Write-Host 'Splunk 10 requires acceptance of the current Splunk General Terms:'
+    Write-Host 'https://www.splunk.com/en_us/legal/splunk-general-terms.html'
+    if ((Read-Host 'After reading and agreeing, type accept') -ne 'accept') {
+        throw 'Splunk General Terms were not accepted; lab startup stopped.'
+    }
+    $termsFlag = '--accept-sgt-current-at-splunk-com'
+    Add-Content -LiteralPath (Join-Path $labDir '.env') -Value "SPLUNK_GENERAL_TERMS=$termsFlag"
+}
+if ($termsFlag -ne '--accept-sgt-current-at-splunk-com') {
+    throw 'SPLUNK_GENERAL_TERMS must use the current accepted-terms flag.'
+}
+$env:SPLUNK_GENERAL_TERMS = $termsFlag
+
+Write-Host 'Starting SIEMulator containers...'
+docker compose up -d
+if ($LASTEXITCODE -ne 0) { throw 'Docker Compose failed to start the lab.' }
+
+& (Join-Path $labDir 'install-tas.ps1')
+if ($LASTEXITCODE -ne 0) { throw 'Splunk TA and index setup failed.' }
+
+if (-not $SkipModelPull) {
+    Write-Host 'Pulling llama3.2 model...'
+    docker exec security-range-ollama ollama pull llama3.2:latest
+    if ($LASTEXITCODE -ne 0) { throw 'Ollama model pull failed.' }
+}
+
+if (-not $SkipValidation) {
+    & (Join-Path $labDir 'validate-raw-hec.ps1')
+    if ($LASTEXITCODE -ne 0) { throw 'HEC validation failed.' }
+}
+
+Write-Host 'SIEMulator is ready at http://localhost:8000 (user: admin; password: .env SPLUNK_PASSWORD).'

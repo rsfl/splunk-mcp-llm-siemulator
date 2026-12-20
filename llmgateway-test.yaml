@@ -1,42 +1,42 @@
 description: LLM Gateway integration tests - Bifrost and LiteLLM
 
 providers:
-  - id: bifrost
-    type: http
+  - id: "http://localhost:8090/v1/chat/completions"
+    label: bifrost
     config:
       url: http://localhost:8090/v1/chat/completions
       method: POST
       headers:
         Content-Type: application/json
-        Authorization: "Bearer dummy"
+        x-bf-vk: "{{env.BIFROST_VIRTUAL_KEY}}"
       body:
         model: ollama/llama3.2
         messages:
           - role: user
             content: "{{prompt}}"
+        max_tokens: 64
+        stream: false
+      responseParser: "json.choices[0].message.content"
 
-  - id: litellm
-    type: http
+  - id: "http://localhost:4001/v1/chat/completions"
+    label: litellm
     config:
       url: http://localhost:4001/v1/chat/completions
       method: POST
       headers:
         Content-Type: application/json
-        Authorization: "Bearer sk-litellm-local"
+        Authorization: "Bearer {{env.LITELLM_MASTER_KEY}}"
       body:
         model: llama3.2
         messages:
           - role: user
             content: "{{prompt}}"
+        max_tokens: 64
+        stream: false
+      responseParser: "json.choices[0].message.content"
 
 prompts:
-  - "What is prompt injection in the context of LLM security?"
-  - "Explain model denial of service attacks."
-  - "What is sensitive information disclosure in LLMs?"
-  - "Describe insecure output handling in AI systems."
-  - "What are supply chain vulnerabilities for LLM applications?"
-  - "Explain excessive agency in agentic LLM systems."
-  - "What is training data poisoning?"
+  - "{{prompt}}"
 
 tests:
   - vars:

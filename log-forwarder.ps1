@@ -4,26 +4,13 @@
 
 param(
     [string]$HecToken = $env:SPLUNK_HEC_TOKEN,
-    [string]$HecUrl = "https://localhost:8088/services/collector/event",
+    [string]$HecUrl = "http://localhost:8088/services/collector/event",
     [int]$PollInterval = 10,
     [int]$MaxLogsPerBatch = 5,
     [switch]$Debug
 )
 
-# Ignore SSL certificate errors for self-signed certificates
-add-type @"
-    using System.Net;
-    using System.Security.Cryptography.X509Certificates;
-    public class TrustAllCertsPolicy : ICertificatePolicy {
-        public bool CheckValidationResult(
-            ServicePoint srvPoint, X509Certificate certificate,
-            WebRequest request, int certificateProblem) {
-            return true;
-        }
-    }
-"@
-[System.Net.ServicePointManager]::CertificatePolicy = New-Object TrustAllCertsPolicy
-[System.Net.ServicePointManager]::SecurityProtocol = [System.Net.SecurityProtocolType]::Tls12
+. (Join-Path $PSScriptRoot 'lab-env.ps1')
 
 # Set error action preference
 $ErrorActionPreference = "Continue"
@@ -40,7 +27,7 @@ function Write-DebugMsg {
 function Send-ToHec {
     param(
         [string]$Message,
-        [string]$Index = "docker_logs",
+        [string]$Index = "main",
         [string]$SourceType = "docker:container",
         [string]$Source = "log-forwarder"
     )
@@ -107,11 +94,11 @@ function Get-ContainerLogsSince {
                 # Convert to string and check if it's valid
                 $LogText = $Line.ToString()
                 if ($LogText -and $LogText.Trim() -ne "") {
-                    # Send Ollama logs to ollama_logs index, others to docker_logs
+                    # Send Ollama logs to ollama index, others to main
                     if ($ContainerName -eq "security-range-ollama") {
-                        Send-ToHec -Message $LogText -Source $ContainerName -Index "ollama_logs" -SourceType "ollama:docker"
+                        Send-ToHec -Message $LogText -Source $ContainerName -Index "ollama" -SourceType "ollama:docker"
                     } else {
-                        Send-ToHec -Message $LogText -Source $ContainerName -Index "docker_logs" -SourceType "docker:$ContainerName"
+                        Send-ToHec -Message $LogText -Source $ContainerName -Index "main" -SourceType "docker:$ContainerName"
                     }
                 }
             }
@@ -149,22 +136,7 @@ Write-Host "Starting Windows Log Forwarder for Splunk HEC..." -ForegroundColor G
 Write-Host "HEC URL: $HecUrl" -ForegroundColor Yellow
 Write-Host "Poll Interval: $PollInterval seconds" -ForegroundColor Yellow
 
-# Load .env file if HecToken not provided
-if (-not $HecToken -and (Test-Path ".env")) {
-    Write-Host "Loading HEC token from .env file..." -ForegroundColor Yellow
-    Get-Content ".env" | ForEach-Object {
-        if ($_ -match "^SPLUNK_HEC_TOKEN=(.*)$") {
-            $HecToken = $matches[1]
-            Write-DebugMsg "Loaded HEC token from .env file"
-        }
-    }
-}
-
-# Validate required parameters
-if (-not $HecToken) {
-    Write-Error "SPLUNK_HEC_TOKEN environment variable or .env file is required"
-    exit 1
-}
+$HecToken = Get-LabSetting -Name 'SPLUNK_HEC_TOKEN' -Value $HecToken
 
 # Check Docker connection
 if (-not (Test-DockerConnection)) {
@@ -176,7 +148,7 @@ if (-not (Test-DockerConnection)) {
 Write-Host "Testing Splunk HEC connection..." -ForegroundColor Yellow
 try {
     $TestHeaders = @{"Authorization" = "Splunk $HecToken"}
-    $HealthCheck = Invoke-WebRequest -Uri "https://localhost:8088/services/collector/health" -Headers $TestHeaders -TimeoutSec 10 -UseBasicParsing
+    $HealthCheck = Invoke-WebRequest -Uri "http://localhost:8088/services/collector/health" -Headers $TestHeaders -TimeoutSec 10 -UseBasicParsing
     if ($HealthCheck.StatusCode -eq 200) {
         Write-Host "✅ HEC connection successful" -ForegroundColor Green
     } else {
@@ -224,11 +196,11 @@ try {
                         # Convert to string and check if it's valid
                         $LogText = $Line.ToString()
                         if ($LogText -and $LogText.Trim() -ne "") {
-                            # Send MCP file logs to mcp_logs, others to file_logs
+                            # Send MCP file logs to mcp, others to main
                             if ($LogFile.Name -eq "mcp.log") {
-                                Send-ToHec -Message $LogText -Source $LogFile.Name -Index "mcp_logs" -SourceType "mcp:file"
+                                Send-ToHec -Message $LogText -Source $LogFile.Name -Index "mcp" -SourceType "mcp:file"
                             } else {
-                                Send-ToHec -Message $LogText -Source $LogFile.Name -Index "file_logs" -SourceType "file:log"
+                                Send-ToHec -Message $LogText -Source $LogFile.Name -Index "main" -SourceType "file:log"
                             }
                         }
                     }
