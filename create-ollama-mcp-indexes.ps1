@@ -1,33 +1,21 @@
-# Create Ollama and MCP specific indexes with proper test data
+# Seed existing Ollama and MCP indexes with test data. Run install-tas.ps1 first.
 param(
-    [string]$HecToken = "f4e45204-7cfa-48b5-bfbe-95cf03dbcad7"
+    [string]$HecToken
 )
 
-# SSL bypass
-add-type @"
-    using System.Net;
-    using System.Security.Cryptography.X509Certificates;
-    public class TrustAllCertsPolicy : ICertificatePolicy {
-        public bool CheckValidationResult(
-            ServicePoint srvPoint, X509Certificate certificate,
-            WebRequest request, int certificateProblem) {
-            return true;
-        }
-    }
-"@
-[System.Net.ServicePointManager]::CertificatePolicy = New-Object TrustAllCertsPolicy
-[System.Net.ServicePointManager]::SecurityProtocol = [System.Net.SecurityProtocolType]::Tls12
+. (Join-Path $PSScriptRoot 'lab-env.ps1')
+$HecToken = Get-LabSetting -Name 'SPLUNK_HEC_TOKEN' -Value $HecToken
 
 Write-Host "=== Creating Ollama and MCP Indexes ===" -ForegroundColor Green
 
-$hecUrl = "https://localhost:8088/services/collector/event"
+$hecUrl = "http://localhost:8088/services/collector/event"
 $headers = @{
     "Authorization" = "Splunk $HecToken"
     "Content-Type" = "application/json"
 }
 
-# 1. Create ollama_logs index with prompt/system information
-Write-Host "`n1. Creating ollama_logs index..." -ForegroundColor Yellow
+# 1. Seed ollama index with prompt/system information
+Write-Host "`n1. Seeding ollama index..." -ForegroundColor Yellow
 
 $ollamaEvents = @(
     @{
@@ -39,12 +27,12 @@ $ollamaEvents = @(
             session_id = "sess_001"
             timestamp = Get-Date -Format "yyyy-MM-dd HH:mm:ss"
             system_info = @{
-                version = "0.3.12"
+                version = "0.40.24"
                 memory_usage = "2.1GB"
                 gpu_enabled = $true
             }
         }
-        index = "ollama_logs"
+        index = "ollama"
         sourcetype = "ollama:prompt"
         source = "ollama_api"
     },
@@ -58,7 +46,7 @@ $ollamaEvents = @(
             session_id = "sess_001"
             timestamp = Get-Date -Format "yyyy-MM-dd HH:mm:ss"
         }
-        index = "ollama_logs"
+        index = "ollama"
         sourcetype = "ollama:response"
         source = "ollama_api"
     },
@@ -77,7 +65,7 @@ $ollamaEvents = @(
                 disk_space = "120GB available"
             }
         }
-        index = "ollama_logs"
+        index = "ollama"
         sourcetype = "ollama:system"
         source = "ollama_monitor"
     }
@@ -94,8 +82,8 @@ foreach ($event in $ollamaEvents) {
     }
 }
 
-# 2. Create mcp_logs index with MCP-specific data
-Write-Host "`n2. Creating mcp_logs index..." -ForegroundColor Yellow
+# 2. Seed mcp index with MCP-specific data
+Write-Host "`n2. Seeding mcp index..." -ForegroundColor Yellow
 
 $mcpEvents = @(
     @{
@@ -107,7 +95,7 @@ $mcpEvents = @(
             tools_available = @("file_reader", "web_search", "code_analyzer")
             timestamp = Get-Date -Format "yyyy-MM-dd HH:mm:ss"
         }
-        index = "mcp_logs"
+        index = "mcp"
         sourcetype = "mcp:connection"
         source = "mcp_server"
     },
@@ -124,7 +112,7 @@ $mcpEvents = @(
             client_id = "mcp_client_001"
             timestamp = Get-Date -Format "yyyy-MM-dd HH:mm:ss"
         }
-        index = "mcp_logs"
+        index = "mcp"
         sourcetype = "mcp:tool_execution"
         source = "mcp_server"
     },
@@ -138,7 +126,7 @@ $mcpEvents = @(
             timestamp = Get-Date -Format "yyyy-MM-dd HH:mm:ss"
             stack_trace = "TimeoutError: Operation timed out"
         }
-        index = "mcp_logs"
+        index = "mcp"
         sourcetype = "mcp:error"
         source = "mcp_server"
     },
@@ -151,7 +139,7 @@ $mcpEvents = @(
             current_timestamp = (Get-Date).Ticks
             timestamp = Get-Date -Format "yyyy-MM-dd HH:mm:ss"
         }
-        index = "mcp_logs"
+        index = "mcp"
         sourcetype = "mcp:timer"
         source = "mcp_timers"
     }
@@ -172,10 +160,10 @@ Write-Host "`n=== Index Creation Complete ===" -ForegroundColor Green
 Write-Host "Wait 30 seconds, then check these indexes in Splunk:" -ForegroundColor Yellow
 Write-Host ""
 Write-Host "Ollama Logs:" -ForegroundColor Cyan
-Write-Host "  index=ollama_logs | stats count by sourcetype" -ForegroundColor White
+Write-Host "  index=ollama | stats count by sourcetype" -ForegroundColor White
 Write-Host ""
 Write-Host "MCP Logs:" -ForegroundColor Cyan  
-Write-Host "  index=mcp_logs | stats count by sourcetype" -ForegroundColor White
+Write-Host "  index=mcp | stats count by sourcetype" -ForegroundColor White
 Write-Host ""
 Write-Host "Combined View:" -ForegroundColor Cyan
-Write-Host "  index=ollama_logs OR index=mcp_logs | stats count by index, sourcetype" -ForegroundColor White
+Write-Host "  index=ollama OR index=mcp | stats count by index, sourcetype" -ForegroundColor White

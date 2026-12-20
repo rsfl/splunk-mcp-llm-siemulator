@@ -3,5 +3,8 @@ secrets.env
 .promptfoo/
 promptfoo_runs/
 reports/
-litellm/__pycache__/
+__pycache__/
 logs/
+bifrost/*.db*
+/live-lab/
+/live-lab-*/

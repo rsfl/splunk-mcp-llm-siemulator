@@ -1,21 +1,23 @@
 services:
   # -------------------- Splunk --------------------
   splunk:
-    image: splunk/splunk:9.4.13              # ← pinned to last good build
+    image: splunk/splunk:10.6.2
     container_name: security-range-splunk
     hostname: security-range-splunk
     environment:
       SPLUNK_START_ARGS: --accept-license
-      SPLUNK_PASSWORD: ${SPLUNK_PASSWORD:-Password1}  # set in local .env before first start
-      SPLUNK_HEC_TOKEN: ${SPLUNK_HEC_TOKEN}  # pre-creates token
+      SPLUNK_GENERAL_TERMS: ${SPLUNK_GENERAL_TERMS:?Review and accept the current Splunk General Terms before starting Splunk 10}
+      SPLUNK_UPGRADE: ${SPLUNK_UPGRADE:-false}
+      SPLUNK_PASSWORD: ${SPLUNK_PASSWORD:?Set SPLUNK_PASSWORD in .env}
+      SPLUNK_HEC_TOKEN: ${SPLUNK_HEC_TOKEN:?Set SPLUNK_HEC_TOKEN in .env}
       SPLUNK_HEC_ENABLE: "true"
       SPLUNK_HEC_SSL: "false"
-      SPLUNK_APPS_URL: /tmp/apps/ta-llmgateway_037.tgz
+      SPLUNK_APPS_URL: /tmp/apps/ta-llm-gateway_038.tgz
     ports:
-      - "8000:8000"
-      - "8088:8088"
-      - "8089:8089"                          # management port (REST API)
-      - "514:514/udp"                        # syslog UDP port
+      - "127.0.0.1:8000:8000"
+      - "127.0.0.1:8088:8088"
+      - "127.0.0.1:8089:8089"                # management port (REST API)
+      - "127.0.0.1:514:514/udp"             # syslog UDP port
     volumes:
       - splunk_var:/opt/splunk/var
       - splunk_etc:/opt/splunk/etc
@@ -23,7 +25,7 @@ services:
       - ./apps/TA-ollama-releasev1:/opt/splunk/etc/apps/TA-ollama-releasev1
       - ./apps/TA-mcp-jsonrpc:/opt/splunk/etc/apps/TA-mcp-jsonrpc
       # TA-llmgateway installed via SPLUNK_APPS_URL on first start
-      - ./ta-llmgateway_037.tgz:/tmp/apps/ta-llmgateway_037.tgz
+      - ./ta-llm-gateway_038.tgz:/tmp/apps/ta-llm-gateway_038.tgz:ro
       # Shared log directory — read-only, TAs monitor these files
       - ./logs:/var/log/docker-apps:ro
       # Bifrost data dir — read-only, available for TA modular input if enabled
@@ -31,7 +33,7 @@ services:
 
   # -------------------- Ollama --------------------
   ollama:
-    image: ollama/ollama:0.3.12
+    image: ollama/ollama:0.40.24
     container_name: security-range-ollama
     hostname: ollama-server
     environment:
@@ -47,7 +49,7 @@ services:
       OLLAMA_LOG_REQUESTS: "1"
       OLLAMA_LOG_RESPONSES: "1"
       OLLAMA_ENABLE_LOGGING: "1"
-    ports: ["11434:11434"]
+    ports: ["127.0.0.1:11434:11434"]
     volumes:
       - ollama_models:/root/.ollama
       - ./logs:/var/log/ollama
@@ -58,24 +60,25 @@ services:
 
   # -------------------- MCP  ------------------
   ollama-mcp:
-    image: node:20-slim
+    image: node:24.22.2-slim
     container_name: security-range-ollama-mcp
     depends_on: [ollama]
     environment:
       PORT: 3456
-      OLLAMA_API: http://security-range-ollama:11434
+      OLLAMA_API: http://ollama:11434
       LOG_LEVEL: DEBUG
       DEBUG: "*"
       NODE_ENV: development
       VERBOSE: "1"
       NODE_DEBUG: "*"
       NPM_CONFIG_LOGLEVEL: verbose
+    # v1.0.9 retains the HTTP interface on port 3456; v2 uses stdio only.
     # stdout (JSON-RPC) → mcp.log, stderr (debug) → mcp.stderr
     # TA-mcp monitors mcp.log with sourcetype=mcp:jsonrpc
-    command: ["/bin/bash", "-c", "mkdir -p /var/log && exec npx -y @rawveg/ollama-mcp > /var/log/mcp.log 2>/var/log/mcp.stderr"]
+    command: ["/bin/bash", "-c", "mkdir -p /var/log && exec npx -y @rawveg/ollama-mcp@1.0.9 > /var/log/mcp.log 2>/var/log/mcp.stderr"]
     volumes:
       - ./logs:/var/log
-    ports: ["3456:3456"]
+    ports: ["127.0.0.1:3456:3456"]
 
   # -------------------- Bifrost LLM Gateway --------------------
   bifrost:
@@ -85,9 +88,11 @@ services:
     depends_on:
       ollama:
         condition: service_started
+    environment:
+      BIFROST_VIRTUAL_KEY: ${BIFROST_VIRTUAL_KEY:?Set BIFROST_VIRTUAL_KEY in .env}
     volumes:
       - ./bifrost:/app/data
-    ports: ["8090:8080"]
+    ports: ["127.0.0.1:8090:8080"]
     restart: unless-stopped
 
   # -------------------- LiteLLM Gateway --------------------
@@ -102,14 +107,15 @@ services:
       - path: secrets.env
         required: false
     environment:
-      LITELLM_MASTER_KEY: sk-litellm-local
-      SPLUNK_HEC_TOKEN: ${SPLUNK_HEC_TOKEN}
+      LITELLM_MASTER_KEY: ${LITELLM_MASTER_KEY:?Set LITELLM_MASTER_KEY in .env}
+      SPLUNK_HEC_TOKEN: ${SPLUNK_HEC_TOKEN:?Set SPLUNK_HEC_TOKEN in .env}
+      SPLUNK_HEC_URL: http://splunk:8088/services/collector/event
     volumes:
       - ./litellm/config.yaml:/app/config.yaml:ro
       - ./litellm/custom_callbacks.py:/app/custom_callbacks.py:ro
     command: ["--config", "/app/config.yaml", "--host", "0.0.0.0", "--port", "4000"]
     working_dir: /app
-    ports: ["4001:4000"]
+    ports: ["127.0.0.1:4001:4000"]
     restart: unless-stopped
 
   # ---- Bifrost keepalive — keeps UI 1h window populated ----
@@ -122,7 +128,8 @@ services:
       ollama:
         condition: service_started
     environment:
-      BIFROST_URL: http://security-range-bifrost:8080/v1/chat/completions
+      BIFROST_URL: http://bifrost:8080/v1/chat/completions
+      BIFROST_VIRTUAL_KEY: ${BIFROST_VIRTUAL_KEY:?Set BIFROST_VIRTUAL_KEY in .env}
       KEEPALIVE_INTERVAL: "1200"
       PYTHONUNBUFFERED: "1"
     volumes:
@@ -138,14 +145,16 @@ services:
       bifrost:
         condition: service_started
     environment:
-      SPLUNK_HEC_URL: http://security-range-splunk:8088/services/collector/event
-      SPLUNK_HEC_TOKEN: ${SPLUNK_HEC_TOKEN}
+      SPLUNK_HEC_URL: http://splunk:8088/services/collector/event
+      SPLUNK_HEC_TOKEN: ${SPLUNK_HEC_TOKEN:?Set SPLUNK_HEC_TOKEN in .env}
       BIFROST_DB_PATH: /app/data/logs.db
+      SHIPPER_CHECKPOINT_FILE: /app/state/checkpoint.json
       SHIP_INTERVAL: "30"
       PYTHONUNBUFFERED: "1"
     volumes:
       - ./bifrost:/app/data:ro
       - ./bifrost/hec_shipper.py:/app/hec_shipper.py:ro
+      - bifrost_shipper_state:/app/state
     command: ["python3", "/app/hec_shipper.py"]
     restart: unless-stopped
 
@@ -153,7 +162,10 @@ services:
   promptfoo:
     image: ghcr.io/promptfoo/promptfoo:latest
     container_name: security-range-promptfoo
-    ports: ["3000:3000"]
+    environment:
+      LITELLM_MASTER_KEY: ${LITELLM_MASTER_KEY:?Set LITELLM_MASTER_KEY in .env}
+      BIFROST_VIRTUAL_KEY: ${BIFROST_VIRTUAL_KEY:?Set BIFROST_VIRTUAL_KEY in .env}
+    ports: ["127.0.0.1:3000:3000"]
     volumes:
       - promptfoo_data:/home/promptfoo/.promptfoo
       - ./agentic-2026-promptfoo.yaml:/workspace/agentic-2026-promptfoo.yaml:ro
@@ -165,12 +177,12 @@ services:
     image: ghcr.io/open-webui/open-webui:main
     container_name: security-range-openwebui
     environment:
-      OLLAMA_BASE_URL: http://security-range-ollama:11434
-      WEBUI_SECRET_KEY: your-secret-key   # ollama usually does NOT require authentication when running it locally
+      OLLAMA_BASE_URL: http://ollama:11434
+      WEBUI_SECRET_KEY: ${WEBUI_SECRET_KEY:?Set WEBUI_SECRET_KEY in .env}
       LOG_LEVEL: DEBUG
       ENABLE_SIGNUP: false
-      WEBUI_AUTH: false
-    ports: ["3001:8080"]
+      WEBUI_AUTH: true
+    ports: ["127.0.0.1:3001:8080"]
     volumes:
       - openwebui_data:/app/backend/data
     depends_on: [ollama]
@@ -186,3 +198,4 @@ volumes:
     name: owasp_2026_agentic_splunk_etc
   promptfoo_data:
   openwebui_data:
+  bifrost_shipper_state:

@@ -7,25 +7,32 @@ import os
 import sqlite3
 import time
 import urllib.request
+from datetime import datetime
 
-HEC_URL   = os.environ.get("SPLUNK_HEC_URL", "http://security-range-splunk:8088/services/collector/event")
-HEC_TOKEN = os.environ.get("SPLUNK_HEC_TOKEN", "f4e45204-7cfa-48b5-bfbe-95cf03dbcad7")
+HEC_URL   = os.environ.get("SPLUNK_HEC_URL", "http://splunk:8088/services/collector/event")
+HEC_TOKEN = os.environ.get("SPLUNK_HEC_TOKEN", "")
 DB_PATH   = os.environ.get("BIFROST_DB_PATH", "/app/data/logs.db")
 INTERVAL  = int(os.environ.get("SHIP_INTERVAL", "30"))
-CHECKPOINT_FILE = "/tmp/bifrost_checkpoint.txt"
+CHECKPOINT_FILE = os.environ.get("SHIPPER_CHECKPOINT_FILE", "/app/state/checkpoint.json")
 
 
 def read_checkpoint():
     try:
         with open(CHECKPOINT_FILE) as f:
-            return f.read().strip()
+            cursor = json.load(f)
+            return (cursor["created_at"], int(cursor["rowid"]))
     except FileNotFoundError:
-        return "2000-01-01T00:00:00.000Z"
+        return ("", 0)
 
 
-def write_checkpoint(ts):
-    with open(CHECKPOINT_FILE, "w") as f:
-        f.write(ts)
+def write_checkpoint(cursor):
+    # Atomic replacement keeps the last successful position after a crash.
+    pending = CHECKPOINT_FILE + ".tmp"
+    with open(pending, "w") as f:
+        json.dump({"created_at": cursor[0], "rowid": cursor[1]}, f)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(pending, CHECKPOINT_FILE)
 
 
 def flatten(row):
@@ -91,17 +98,15 @@ def flatten(row):
     return row
 
 
-def ship(rows, newest_ts, last_ts):
-    if not rows:
-        return last_ts
+def ship(rows, last_cursor):
+    cursor = last_cursor
     sent = 0
     for row in rows:
         try:
             record = flatten(dict(row))
-            ts = str(record.get("timestamp") or record.get("created_at", ""))
-            if ts > newest_ts[0]:
-                newest_ts[0] = ts
+            next_cursor = (str(record["created_at"]), int(record.pop("_shipper_rowid")))
             payload = json.dumps({
+                "time": datetime.fromisoformat(record["created_at"]).timestamp(),
                 "event": record,
                 "index": "llmgateway",
                 "sourcetype": "llmgateway:bifrost",
@@ -112,16 +117,39 @@ def ship(rows, newest_ts, last_ts):
                 headers={"Authorization": "Splunk " + HEC_TOKEN, "Content-Type": "application/json"},
                 method="POST",
             )
-            urllib.request.urlopen(req, timeout=5)
+            with urllib.request.urlopen(req, timeout=5) as response:
+                hec_result = json.load(response)
+                if hec_result.get("code") != 0:
+                    raise RuntimeError("Splunk HEC rejected event: " + str(hec_result))
+            write_checkpoint(next_cursor)
+            cursor = next_cursor
             sent += 1
         except Exception as e:
             print(f"[HECShipper] error: {e}")
+            # Retry this row next cycle; later rows must not pass it.
+            break
     if sent:
         print(f"[HECShipper] shipped {sent} bifrost events to Splunk")
-    return newest_ts[0]
+    return cursor
+
+
+def read_rows(cursor):
+    conn = sqlite3.connect(DB_PATH)
+    try:
+        conn.row_factory = sqlite3.Row
+        return conn.execute(
+            "SELECT rowid AS _shipper_rowid, * FROM logs "
+            "WHERE created_at > ? OR (created_at = ? AND rowid > ?) "
+            "ORDER BY created_at ASC, rowid ASC LIMIT 500",
+            (cursor[0], cursor[0], cursor[1]),
+        ).fetchall()
+    finally:
+        conn.close()
 
 
 def run():
+    if not HEC_TOKEN:
+        raise RuntimeError("SPLUNK_HEC_TOKEN is required")
     print(f"[HECShipper] starting  db={DB_PATH} hec={HEC_URL} interval={INTERVAL}s")
     while True:
         if not os.path.exists(DB_PATH):
@@ -129,17 +157,8 @@ def run():
             time.sleep(INTERVAL)
             continue
         try:
-            last_ts  = read_checkpoint()
-            newest   = [last_ts]
-            conn     = sqlite3.connect(DB_PATH)
-            conn.row_factory = sqlite3.Row
-            cur      = conn.cursor()
-            cur.execute("SELECT * FROM logs WHERE created_at > ? ORDER BY created_at ASC LIMIT 500", (last_ts,))
-            rows = cur.fetchall()
-            conn.close()
-            ship(rows, newest, last_ts)
-            if newest[0] != last_ts:
-                write_checkpoint(newest[0])
+            cursor = read_checkpoint()
+            ship(read_rows(cursor), cursor)
         except Exception as e:
             print(f"[HECShipper] db error: {e}")
         time.sleep(INTERVAL)

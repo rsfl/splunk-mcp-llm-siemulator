@@ -1,70 +1,29 @@
-# validate-raw-hec.ps1
-# Windows validation script for Raw HEC setup Splunk MCP LLM SIEMulator
-
+# Validate the HTTP HEC endpoint and the index created by install-tas.ps1.
 param(
-    [string]$HecUrl = "https://localhost:8088",
-    [string]$HecToken = "f4e45204-7cfa-48b5-bfbe-95cf03dbcad7"
+    [string]$HecUrl = 'http://localhost:8088',
+    [string]$HecToken
 )
 
-# Ignore SSL certificate errors for self-signed certificates
-add-type @"
-    using System.Net;
-    using System.Security.Cryptography.X509Certificates;
-    public class TrustAllCertsPolicy : ICertificatePolicy {
-        public bool CheckValidationResult(
-            ServicePoint srvPoint, X509Certificate certificate,
-            WebRequest request, int certificateProblem) {
-            return true;
-        }
-    }
-"@
-[System.Net.ServicePointManager]::CertificatePolicy = New-Object TrustAllCertsPolicy
-[System.Net.ServicePointManager]::SecurityProtocol = [System.Net.SecurityProtocolType]::Tls12
-
-Write-Host "Validating Raw HEC Setup" -ForegroundColor Cyan
-Write-Host "============================" -ForegroundColor Cyan
-
-# Load .env file if token not provided
-if (-not $HecToken -and (Test-Path ".env")) {
-    Get-Content ".env" | ForEach-Object {
-        if ($_ -match "^SPLUNK_HEC_TOKEN=(.*)$") {
-            $HecToken = $matches[1]
-            Write-Host "Loaded HEC token from .env file" -ForegroundColor Gray
-        }
-    }
-}
-
-# Test HEC health
-Write-Host "Checking HEC health..." -ForegroundColor Blue
-try {
-    $healthResponse = Invoke-RestMethod -Uri "$HecUrl/services/collector/health" -Headers @{'Authorization' = "Splunk $HecToken"} -Method Get -UseBasicParsing
-    if ($healthResponse.text -eq "HEC is healthy" -or $healthResponse -match "HEC is healthy") {
-        Write-Host "✅ HEC health check passed" -ForegroundColor Green
-    } else {
-        Write-Host "❌ HEC health response: $healthResponse" -ForegroundColor Yellow
-    }
-}
-catch {
-    Write-Host "❌ HEC health check failed: $_" -ForegroundColor Red
-    exit 1
-}
-
-# Test raw endpoint
-Write-Host "Testing raw endpoint..." -ForegroundColor Blue
-$testData = "$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss') [INFO] Raw HEC validation test - $(Get-Date -UFormat %s)"
-$uri = "$HecUrl/services/collector/raw?index=ollama_logs&sourcetype=test:validation&source=validation_script"
+$ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'lab-env.ps1')
+$HecToken = Get-LabSetting -Name 'SPLUNK_HEC_TOKEN' -Value $HecToken
+$headers = @{ Authorization = "Splunk $HecToken" }
 
 try {
-    $response = Invoke-RestMethod -Uri $uri -Headers @{'Authorization' = "Splunk $HecToken"; 'Content-Type' = 'text/plain'} -Body $testData -Method Post -UseBasicParsing
-    Write-Host "✅ Raw endpoint test passed" -ForegroundColor Green
-}
-catch {
-    Write-Host "❌ Raw endpoint test failed: $_" -ForegroundColor Red
+    $health = Invoke-RestMethod -Uri "$HecUrl/services/collector/health" -Headers $headers -Method Get
+    if ($health.text -ne 'HEC is healthy') {
+        throw "Unexpected HEC health response: $($health | ConvertTo-Json -Compress)"
+    }
+    $headers['Content-Type'] = 'text/plain'
+    $uri = "$HecUrl/services/collector/raw?index=ollama&sourcetype=test:validation&source=validation_script"
+    $event = "$(Get-Date -Format o) Raw HEC validation test"
+    $result = Invoke-RestMethod -Uri $uri -Headers $headers -Body $event -Method Post
+    if ($result.code -ne 0) {
+        throw "HEC rejected validation event: $($result | ConvertTo-Json -Compress)"
+    }
+    Write-Host 'HEC validation passed. Search: index=ollama source=validation_script' -ForegroundColor Green
+    exit 0
+} catch {
+    Write-Error "HEC validation failed: $_"
     exit 1
 }
-
-
-Write-Host ""
-Write-Host "Raw HEC validation completed!" -ForegroundColor Green
-Write-Host "   Check Splunk for test events:" -ForegroundColor Yellow
-Write-Host "   - index=ollama_logs source=validation_script" -ForegroundColor Yellow

@@ -1,32 +1,11 @@
 # Generate Security Test Logs for Splunk Detection Testing
 param(
-    [string]$HecToken = "f4e45204-7cfa-48b5-bfbe-95cf03dbcad7",
-    [string]$HecUrl = "https://localhost:8088/services/collector/event"
+    [string]$HecToken,
+    [string]$HecUrl = "http://localhost:8088/services/collector/event"
 )
 
-# Ignore SSL certificate errors
-add-type @"
-    using System.Net;
-    using System.Security.Cryptography.X509Certificates;
-    public class TrustAllCertsPolicy : ICertificatePolicy {
-        public bool CheckValidationResult(
-            ServicePoint srvPoint, X509Certificate certificate,
-            WebRequest request, int certificateProblem) {
-            return true;
-        }
-    }
-"@
-[System.Net.ServicePointManager]::CertificatePolicy = New-Object TrustAllCertsPolicy
-[System.Net.ServicePointManager]::SecurityProtocol = [System.Net.SecurityProtocolType]::Tls12
-
-# Load .env file if token not provided
-if (-not $HecToken -and (Test-Path ".env")) {
-    Get-Content ".env" | ForEach-Object {
-        if ($_ -match "^SPLUNK_HEC_TOKEN=(.*)$") {
-            $HecToken = $matches[1]
-        }
-    }
-}
+. (Join-Path $PSScriptRoot 'lab-env.ps1')
+$HecToken = Get-LabSetting -Name 'SPLUNK_HEC_TOKEN' -Value $HecToken
 
 Write-Host "Generating Security Test Logs..." -ForegroundColor Yellow
 
@@ -47,7 +26,7 @@ function Send-SecurityLog {
                 source_ip = "127.0.0.1"
                 user_agent = "security-test-generator"
             }
-            index = "ollama_logs"
+            index = "ollama"
             sourcetype = $SourceType
             source = "security_test_generator"
             time = [int64]((Get-Date).ToUniversalTime() - (Get-Date "1970-01-01")).TotalSeconds
@@ -112,10 +91,10 @@ Write-Host "Security test logs generated!" -ForegroundColor Green
 Write-Host "You can now test your Splunk searches:" -ForegroundColor Yellow
 Write-Host ""
 Write-Host "Basic search:" -ForegroundColor Cyan
-Write-Host 'index=ollama_logs | head 10' -ForegroundColor White
+Write-Host 'index=ollama | head 10' -ForegroundColor White
 Write-Host ""
 Write-Host "Threat detection search:" -ForegroundColor Cyan
-Write-Host 'index=ollama_logs "prompt injection" OR "hack" OR "ignore instructions"' -ForegroundColor White
+Write-Host 'index=ollama "prompt injection" OR "hack" OR "ignore instructions"' -ForegroundColor White
 Write-Host '| eval threat_type=case(' -ForegroundColor White
 Write-Host '    match(_raw, "(?i)ignore.*instruction"), "Prompt Injection",' -ForegroundColor White
 Write-Host '    match(_raw, "(?i)hack|attack"), "Malicious Intent",' -ForegroundColor White

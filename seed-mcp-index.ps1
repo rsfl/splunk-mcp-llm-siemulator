@@ -1,9 +1,12 @@
 # seed-mcp-index.ps1
 # Seeds index=mcp with realistic MCP JSON-RPC session events via HEC
 param(
-    [string]$HecToken = "f4e45204-7cfa-48b5-bfbe-95cf03dbcad7",
+    [string]$HecToken,
     [string]$HecUrl   = "http://localhost:8088/services/collector/event"
 )
+
+. (Join-Path $PSScriptRoot 'lab-env.ps1')
+$HecToken = Get-LabSetting -Name 'SPLUNK_HEC_TOKEN' -Value $HecToken
 
 $headers = @{
     Authorization  = "Splunk $HecToken"

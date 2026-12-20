@@ -5,7 +5,7 @@
     "id": {
       "group": null,
       "name": "TA-mcp-jsonrpc",
-      "version": "0.1.2"
+      "version": "0.1.4"
     },
     "author": [
       {
@@ -14,8 +14,8 @@
         "company": null
       }
     ],
-    "releaseDate": null,
-    "description": "Technology Add-on for ingesting and analyzing Model Context Protocol (MCP) JSON-RPC messages from MCP servers. Provides field extractions, CIM compliance, and pre-built security searches for monitoring AI assistant tool usage.",
+    "releaseDate": "2026-12-20",
+    "description": "Technology Add-on for ingesting and analyzing Model Context Protocol (MCP) JSON-RPC messages from MCP servers. Provides field extractions, CIM compliance, and example security searches for monitoring AI assistant tool usage.",
     "classification": {
       "intendedAudience": "IT Professionals",
       "categories": ["Security, Fraud & Compliance", "IT Operations"],

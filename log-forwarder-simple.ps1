@@ -1,32 +1,11 @@
 # Simple Windows Log Forwarder - Rate Limited Version
 param(
-    [string]$HecToken = "f4e45204-7cfa-48b5-bfbe-95cf03dbcad7",
-    [string]$HecUrl = "https://localhost:8088/services/collector/event"
+    [string]$HecToken,
+    [string]$HecUrl = "http://localhost:8088/services/collector/event"
 )
 
-# Ignore SSL certificate errors for self-signed certificates
-add-type @"
-    using System.Net;
-    using System.Security.Cryptography.X509Certificates;
-    public class TrustAllCertsPolicy : ICertificatePolicy {
-        public bool CheckValidationResult(
-            ServicePoint srvPoint, X509Certificate certificate,
-            WebRequest request, int certificateProblem) {
-            return true;
-        }
-    }
-"@
-[System.Net.ServicePointManager]::CertificatePolicy = New-Object TrustAllCertsPolicy
-[System.Net.ServicePointManager]::SecurityProtocol = [System.Net.SecurityProtocolType]::Tls12
-
-# Load .env file if token not provided
-if (-not $HecToken -and (Test-Path ".env")) {
-    Get-Content ".env" | ForEach-Object {
-        if ($_ -match "^SPLUNK_HEC_TOKEN=(.*)$") {
-            $HecToken = $matches[1]
-        }
-    }
-}
+. (Join-Path $PSScriptRoot 'lab-env.ps1')
+$HecToken = Get-LabSetting -Name 'SPLUNK_HEC_TOKEN' -Value $HecToken
 
 Write-Host "Simple Log Forwarder - Testing HEC Connection" -ForegroundColor Green
 Write-Host "Using HEC URL: $HecUrl" -ForegroundColor Yellow
@@ -42,7 +21,7 @@ function Send-TestLog {
                 source = "log-forwarder-test"
                 timestamp = Get-Date -Format "yyyy-MM-dd HH:mm:ss"
             }
-            index = "test_logs"
+            index = "main"
             sourcetype = "test:log"
         } | ConvertTo-Json -Depth 2 -Compress
         
@@ -74,6 +53,6 @@ Start-Sleep 2
 Send-TestLog "Test message 3 - Windows log forwarder working"
 
 Write-Host ""
-Write-Host "Test complete. Check Splunk for logs in index=test_logs" -ForegroundColor Yellow
+Write-Host "Test complete. Check Splunk for logs in index=main" -ForegroundColor Yellow
 Write-Host "Splunk Web: http://localhost:8000" -ForegroundColor White
-Write-Host "Search: index=test_logs" -ForegroundColor White
+Write-Host "Search: index=main" -ForegroundColor White

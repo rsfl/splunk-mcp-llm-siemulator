@@ -1,0 +1,6 @@
+services:
+  splunk:
+    image: splunk/splunk:10.2.11
+    environment:
+      SPLUNK_UPGRADE: "true"
+      SPLUNK_GENERAL_TERMS: ${SPLUNK_GENERAL_TERMS:?Review and accept the current Splunk General Terms before upgrading}

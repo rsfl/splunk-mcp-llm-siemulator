@@ -7,6 +7,19 @@
       "path": "/app/data/logs.db"
     }
   },
+  "governance": {
+    "virtual_keys": [
+      {
+        "id": "vk-siemulator-local",
+        "name": "SIEMulator local gateway",
+        "value": "env.BIFROST_VIRTUAL_KEY",
+        "is_active": true,
+        "provider_configs": [
+          {"provider": "ollama", "allowed_models": ["llama3.2"], "key_ids": ["*"]}
+        ]
+      }
+    ]
+  },
   "providers": {
     "ollama": {
       "keys": [
@@ -16,7 +29,7 @@
           "models": ["*"],
           "weight": 1.0,
           "ollama_key_config": {
-            "url": "http://security-range-ollama:11434"
+            "url": "http://ollama:11434"
           }
         }
       ],

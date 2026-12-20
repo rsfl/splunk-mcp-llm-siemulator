@@ -7,41 +7,34 @@ param(
     [string]$SplunkHost = "localhost",
     [string]$SplunkMgmtPort = "8089",
     [string]$SplunkUser = "admin",
-    [string]$SplunkPassword = "Password1",
+    [string]$SplunkPassword,
     [string]$SplunkContainer = "security-range-splunk"
 )
 
-# SSL bypass for self-signed cert
-if (-not ([System.Management.Automation.PSTypeName]'TrustAllCertsPolicy').Type) {
-    Add-Type @"
-    using System.Net;
-    using System.Net.Security;
-    using System.Security.Cryptography.X509Certificates;
-    public class TrustAllCertsPolicy : ICertificatePolicy {
-        public bool CheckValidationResult(
-            ServicePoint srvPoint, X509Certificate certificate,
-            WebRequest request, int certificateProblem) {
-            return true;
-        }
-    }
-"@
+. (Join-Path $PSScriptRoot 'lab-env.ps1')
+$SplunkPassword = Get-LabSetting -Name 'SPLUNK_PASSWORD' -Value $SplunkPassword
+if ($PSVersionTable.PSVersion.Major -lt 6) {
+    # Windows PowerShell lacks Invoke-RestMethod -SkipCertificateCheck.
+    [System.Net.ServicePointManager]::ServerCertificateValidationCallback = { $true }
 }
-[System.Net.ServicePointManager]::CertificatePolicy = New-Object TrustAllCertsPolicy
-[System.Net.ServicePointManager]::SecurityProtocol = [System.Net.SecurityProtocolType]::Tls12
 
 $baseUrl = "https://${SplunkHost}:${SplunkMgmtPort}"
-$cred = [Convert]::ToBase64String([Text.Encoding]::ASCII.GetBytes("${SplunkUser}:${SplunkPassword}"))
+$cred = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes("${SplunkUser}:${SplunkPassword}"))
 $headers = @{ Authorization = "Basic $cred"; "Content-Type" = "application/x-www-form-urlencoded" }
 
 function Invoke-SplunkRest {
-    param([string]$Path, [string]$Method = "GET", [hashtable]$Body = @{})
+    param([string]$Path, [string]$Method = "GET", [hashtable]$Body = @{}, [string]$Query = '')
     $uri = "$baseUrl$Path"
     try {
+        $requestOptions = @{}
+        if ($PSVersionTable.PSVersion.Major -ge 6) { $requestOptions.SkipCertificateCheck = $true }
         if ($Method -eq "GET") {
-            return Invoke-RestMethod -Uri "$uri`?output_mode=json" -Method GET -Headers $headers
+            $queryString = 'output_mode=json'
+            if ($Query) { $queryString += "&$Query" }
+            return Invoke-RestMethod -Uri "$uri`?$queryString" -Method GET -Headers $headers @requestOptions
         }
         $form = ($Body.GetEnumerator() | ForEach-Object { "$($_.Key)=$([Uri]::EscapeDataString($_.Value))" }) -join "&"
-        return Invoke-RestMethod -Uri "$uri`?output_mode=json" -Method POST -Headers $headers -Body $form
+        return Invoke-RestMethod -Uri "$uri`?output_mode=json" -Method POST -Headers $headers -Body $form @requestOptions
     } catch {
         Write-Host "  [WARN] $Method $Path -> $($_.Exception.Message)" -ForegroundColor Yellow
         return $null
@@ -68,23 +61,27 @@ Write-Host "   Splunk is ready." -ForegroundColor Green
 # 2. Verify TAs are mounted
 Write-Host ""
 Write-Host "2. Verifying TA mounts in container..." -ForegroundColor Blue
+$setupFailed = $false
 docker exec $SplunkContainer test -d /opt/splunk/etc/apps/TA-ollama-releasev1 2>&1 | Out-Null
 if ($LASTEXITCODE -eq 0) {
     Write-Host "   TA-ollama-releasev1: mounted" -ForegroundColor Green
 } else {
     Write-Host "   TA-ollama-releasev1: NOT FOUND - check docker-compose.yml volume mounts" -ForegroundColor Red
+    $setupFailed = $true
 }
 docker exec $SplunkContainer test -d /opt/splunk/etc/apps/TA-mcp-jsonrpc 2>&1 | Out-Null
 if ($LASTEXITCODE -eq 0) {
     Write-Host "   TA-mcp-jsonrpc:      mounted" -ForegroundColor Green
 } else {
     Write-Host "   TA-mcp-jsonrpc:      NOT FOUND - check docker-compose.yml volume mounts" -ForegroundColor Red
+    $setupFailed = $true
 }
 docker exec $SplunkContainer test -d /opt/splunk/etc/apps/TA-llmgateway 2>&1 | Out-Null
 if ($LASTEXITCODE -eq 0) {
     Write-Host "   TA-llmgateway:       installed via SPLUNK_APPS_URL" -ForegroundColor Green
 } else {
-    Write-Host "   TA-llmgateway:       NOT FOUND - check ta-llmgateway_037.tgz mount and SPLUNK_APPS_URL" -ForegroundColor Red
+    Write-Host "   TA-llmgateway:       NOT FOUND - check ta-llm-gateway_038.tgz mount and SPLUNK_APPS_URL" -ForegroundColor Red
+    $setupFailed = $true
 }
 
 # 3. Create indexes via REST API
@@ -111,6 +108,7 @@ foreach ($idx in $indexes) {
             Write-Host "   index=$($idx.name): created" -ForegroundColor Green
         } else {
             Write-Host "   index=$($idx.name): creation failed" -ForegroundColor Red
+            $setupFailed = $true
         }
     }
 }
@@ -120,8 +118,7 @@ Write-Host ""
 Write-Host "4. Restarting Splunk to load TAs..." -ForegroundColor Blue
 $r = Invoke-SplunkRest "/services/server/control/restart" -Method POST
 if ($r) {
-    Write-Host "   Restart initiated. Waiting 30s for Splunk to come back up..." -ForegroundColor Green
-    Start-Sleep 30
+    Write-Host "   Restart initiated. Waiting for Splunk to come back up..." -ForegroundColor Green
 } else {
     Write-Host "   Restart request failed - you may need to restart Splunk manually." -ForegroundColor Yellow
 }
@@ -129,24 +126,34 @@ if ($r) {
 # 5. Verify TAs are loaded
 Write-Host ""
 Write-Host "5. Verifying TAs loaded..." -ForegroundColor Blue
-$apps = Invoke-SplunkRest "/services/apps/local"
+$apps = $null
+for ($i = 0; $i -lt 20; $i++) {
+    Start-Sleep 5
+    $apps = Invoke-SplunkRest "/services/apps/local" -Query 'count=0'
+    if ($apps) { break }
+}
 if ($apps) {
     $appNames = $apps.entry | ForEach-Object { $_.name }
     if ("TA-ollama-releasev1" -in $appNames) {
         Write-Host "   TA-ollama-releasev1: loaded" -ForegroundColor Green
     } else {
         Write-Host "   TA-ollama-releasev1: not found in Splunk apps (check mount and restart)" -ForegroundColor Yellow
+        $setupFailed = $true
     }
     if ("TA-mcp-jsonrpc" -in $appNames) {
         Write-Host "   TA-mcp-jsonrpc: loaded" -ForegroundColor Green
     } else {
         Write-Host "   TA-mcp-jsonrpc: not found in Splunk apps (check mount and restart)" -ForegroundColor Yellow
+        $setupFailed = $true
     }
     if ("TA-llmgateway" -in $appNames) {
         Write-Host "   TA-llmgateway:  loaded" -ForegroundColor Green
     } else {
         Write-Host "   TA-llmgateway:  not found in Splunk apps (check SPLUNK_APPS_URL and restart)" -ForegroundColor Yellow
+        $setupFailed = $true
     }
+} else {
+    $setupFailed = $true
 }
 
 Write-Host ""
@@ -163,3 +170,5 @@ Write-Host ""
 Write-Host "LLM Gateway endpoints:" -ForegroundColor White
 Write-Host "  Bifrost:  http://localhost:8090/v1/chat/completions  (model: ollama/llama3.2)" -ForegroundColor White
 Write-Host "  LiteLLM:  http://localhost:4001/v1/chat/completions  (model: llama3.2)" -ForegroundColor White
+if ($setupFailed) { exit 1 }
+exit 0

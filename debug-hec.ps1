@@ -1,23 +1,17 @@
 # Debug HEC - Send test logs and verify they appear in Splunk
 param(
-    [string]$HecToken = "f4e45204-7cfa-48b5-bfbe-95cf03dbcad7",
+    [string]$HecToken,
     [string]$SplunkUrl = "https://localhost:8089"
 )
 
-# SSL bypass
-add-type @"
-    using System.Net;
-    using System.Security.Cryptography.X509Certificates;
-    public class TrustAllCertsPolicy : ICertificatePolicy {
-        public bool CheckValidationResult(
-            ServicePoint srvPoint, X509Certificate certificate,
-            WebRequest request, int certificateProblem) {
-            return true;
-        }
-    }
-"@
-[System.Net.ServicePointManager]::CertificatePolicy = New-Object TrustAllCertsPolicy
-[System.Net.ServicePointManager]::SecurityProtocol = [System.Net.SecurityProtocolType]::Tls12
+. (Join-Path $PSScriptRoot 'lab-env.ps1')
+$HecToken = Get-LabSetting -Name 'SPLUNK_HEC_TOKEN' -Value $HecToken
+$SplunkPassword = Get-LabSetting -Name 'SPLUNK_PASSWORD'
+if ($PSVersionTable.PSVersion.Major -lt 6) {
+    [System.Net.ServicePointManager]::ServerCertificateValidationCallback = { $true }
+}
+$sslOptions = @{}
+if ($PSVersionTable.PSVersion.Major -ge 6) { $sslOptions.SkipCertificateCheck = $true }
 
 Write-Host "=== HEC Debug Test ===" -ForegroundColor Green
 
@@ -25,7 +19,7 @@ Write-Host "=== HEC Debug Test ===" -ForegroundColor Green
 Write-Host "`n1. Testing HEC Health..." -ForegroundColor Yellow
 try {
     $healthHeaders = @{"Authorization" = "Splunk $HecToken"}
-    $health = Invoke-WebRequest -Uri "https://localhost:8088/services/collector/health" -Headers $healthHeaders -UseBasicParsing
+    $health = Invoke-WebRequest -Uri "http://localhost:8088/services/collector/health" -Headers $healthHeaders -UseBasicParsing
     Write-Host "✅ HEC Health: $($health.Content)" -ForegroundColor Green
 } catch {
     Write-Host "❌ HEC Health failed: $($_.Exception.Message)" -ForegroundColor Red
@@ -46,7 +40,7 @@ try {
         "Content-Type" = "application/json"
     }
     
-    $response = Invoke-WebRequest -Uri "https://localhost:8088/services/collector/event" -Method Post -Headers $hecHeaders -Body $testEvent -UseBasicParsing
+    $response = Invoke-WebRequest -Uri "http://localhost:8088/services/collector/event" -Method Post -Headers $hecHeaders -Body $testEvent -UseBasicParsing
     Write-Host "✅ Event sent: $($response.Content)" -ForegroundColor Green
 } catch {
     Write-Host "❌ Event send failed: $($_.Exception.Message)" -ForegroundColor Red
@@ -63,13 +57,13 @@ try {
     }
     
     $searchHeaders = @{
-        "Authorization" = "Basic $([Convert]::ToBase64String([Text.Encoding]::ASCII.GetBytes("admin:Password1")))"
+        "Authorization" = "Basic $([Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes("admin:$SplunkPassword")))"
         "Content-Type" = "application/x-www-form-urlencoded"
     }
     
     $searchBody = ($searchData.GetEnumerator() | ForEach-Object { "$($_.Key)=$($_.Value)" }) -join "&"
     
-    $searchJob = Invoke-WebRequest -Uri "$SplunkUrl/services/search/jobs" -Method Post -Headers $searchHeaders -Body $searchBody -UseBasicParsing
+    $searchJob = Invoke-WebRequest -Uri "$SplunkUrl/services/search/jobs" -Method Post -Headers $searchHeaders -Body $searchBody -UseBasicParsing @sslOptions
     
     if ($searchJob.StatusCode -eq 201) {
         $jobResponse = $searchJob.Content | ConvertFrom-Json
@@ -80,7 +74,7 @@ try {
         Start-Sleep 3
         
         # Get results
-        $results = Invoke-WebRequest -Uri "$SplunkUrl/services/search/jobs/$sid/results" -Headers $searchHeaders -UseBasicParsing
+        $results = Invoke-WebRequest -Uri "$SplunkUrl/services/search/jobs/$sid/results" -Headers $searchHeaders -UseBasicParsing @sslOptions
         $resultsJson = $results.Content | ConvertFrom-Json
         
         Write-Host "Search Results:" -ForegroundColor Cyan
@@ -100,10 +94,10 @@ try {
 Write-Host "`n4. Checking available indexes..." -ForegroundColor Yellow
 try {
     $indexHeaders = @{
-        "Authorization" = "Basic $([Convert]::ToBase64String([Text.Encoding]::ASCII.GetBytes("admin:Password1")))"
+        "Authorization" = "Basic $([Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes("admin:$SplunkPassword")))"
     }
     
-    $indexes = Invoke-WebRequest -Uri "$SplunkUrl/services/data/indexes?output_mode=json" -Headers $indexHeaders -UseBasicParsing
+    $indexes = Invoke-WebRequest -Uri "$SplunkUrl/services/data/indexes?output_mode=json" -Headers $indexHeaders -UseBasicParsing @sslOptions
     $indexData = $indexes.Content | ConvertFrom-Json
     
     Write-Host "Available indexes:" -ForegroundColor Cyan
