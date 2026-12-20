@@ -1,0 +1,4 @@
+# Optional local acceleration for machines with a Docker-accessible NVIDIA GPU.
+services:
+  ollama:
+    gpus: all

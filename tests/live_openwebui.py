@@ -6,6 +6,7 @@ Credentials and the API token remain only in the ignored lab directory.
 
 import json
 from pathlib import Path
+import re
 import secrets
 import sys
 import urllib.error
@@ -95,6 +96,7 @@ assert "SUCCESS: Splunk connection" in connection and "Version: 10.6.2" in conne
 print("OpenWebUI Pipe connection:", connection.replace("\n", " | "))
 
 search = chat("index=mcp source=ollama-mcp-server | stats count as n")
-assert "12" in search and "n" in search, search
+count = re.search(r"(?m)^\s*n:\s*(\d+)\s*$", search)
+assert count and int(count.group(1)) >= 12, search
 print("OpenWebUI Pipe search returned the indexed MCP events")
 print("PASS: local OpenWebUI function import, enablement, Splunk 10 connection, and live search")
